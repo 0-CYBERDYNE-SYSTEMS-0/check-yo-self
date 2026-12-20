@@ -34,3 +34,7 @@ open /Applications/TooClose.app
 ```bash
 ./scripts/test.sh
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
