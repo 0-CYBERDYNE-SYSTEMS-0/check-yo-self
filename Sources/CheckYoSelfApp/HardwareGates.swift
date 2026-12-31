@@ -1,24 +1,28 @@
 import AppKit
+import CheckYoSelfRuntime
 import CoreGraphics
 import CoreMediaIO
 import Foundation
+import IOKit
 import IOKit.hid
 
 /// Reads the Apple Silicon MacBook built-in SPU Lid Angle Sensor (HID Usage Page 0x0020, Usage 0x008A).
 /// Verified on M4 MacBook Air: Report ID 1 returns 3 bytes `[1, lo, hi]` representing whole degrees.
-/// Zero background polling; opens on-demand and gracefully returns `nil` if unavailable.
+/// Zero background polling; opens on-demand, retries transient open failures after 30s,
+/// and combines readings with cross-Mac `AppleClamshellState`.
 final class LidAngleSensor: @unchecked Sendable {
     private let lock = NSLock()
     private var manager: IOHIDManager?
     private var device: IOHIDDevice?
-    private var isSetupAttempted = false
+    private var retryPolicy = LidSensorRetryPolicy(retryCooldownSec: 30.0)
 
     func readAngleDegrees() -> Double? {
         lock.lock()
         defer { lock.unlock() }
 
-        if !isSetupAttempted {
-            setupLocked()
+        let now = ProcessInfo.processInfo.systemUptime
+        if device == nil, retryPolicy.shouldAttemptSetup(at: now) {
+            setupLocked(at: now)
         }
         guard let device else { return nil }
 
@@ -38,6 +42,40 @@ final class LidAngleSensor: @unchecked Sendable {
         return degrees
     }
 
+    /// Reads `AppleClamshellState` from `IOPMrootDomain` (supported across M1-M4 MacBooks).
+    func isClamshellClosed() -> Bool? {
+        guard let matching = IOServiceMatching("IOPMrootDomain") else { return nil }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+
+        guard let prop = IORegistryEntryCreateCFProperty(
+            service,
+            "AppleClamshellState" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else {
+            return nil
+        }
+        if let closed = prop as? Bool {
+            return closed
+        }
+        if let num = prop as? NSNumber {
+            return num.boolValue
+        }
+        return nil
+    }
+
+    /// Combines `AppleClamshellState` with the SPU hinge-angle sensor reading.
+    func isLidClosed() -> Bool {
+        let clamshell = isClamshellClosed()
+        let angle = clamshell == true ? nil : readAngleDegrees()
+        lock.lock()
+        let policy = retryPolicy
+        lock.unlock()
+        return policy.isLidClosed(clamshellClosed: clamshell, angleDegrees: angle)
+    }
+
     private func teardownLocked() {
         if let device {
             IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -47,11 +85,9 @@ final class LidAngleSensor: @unchecked Sendable {
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = nil
         }
-        isSetupAttempted = false
     }
 
-    private func setupLocked() {
-        isSetupAttempted = true
+    private func setupLocked(at now: TimeInterval) {
         let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         let match: [String: Any] = [
             kIOHIDVendorIDKey: 0x05AC,
@@ -61,19 +97,24 @@ final class LidAngleSensor: @unchecked Sendable {
         ]
         IOHIDManagerSetDeviceMatching(mgr, match as CFDictionary)
         guard IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+            IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+            retryPolicy.recordSetupFailure(at: now)
             return
         }
         guard let devices = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice>,
               let first = devices.first else {
             IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+            retryPolicy.recordSetupFailure(at: now)
             return
         }
         guard IOHIDDeviceOpen(first, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
             IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+            retryPolicy.recordSetupFailure(at: now)
             return
         }
         self.manager = mgr
         self.device = first
+        retryPolicy.recordSetupSuccess()
     }
 
     deinit {
@@ -88,13 +129,19 @@ final class LidAngleSensor: @unchecked Sendable {
 /// `AVCaptureDevice.isInUseByAnotherApplication` on modern macOS where `cameracaptured` shares streams.
 @MainActor
 final class ExternalCameraMonitor {
+    private static let builtInTransportType: UInt32 = 0x626C746E // kIOAudioDeviceTransportTypeBuiltIn ('bltn')
+
     private var deviceIDs: [CMIOObjectID] = []
-    private var listenerBlocks: [(CMIOObjectID, CMIOObjectPropertyListenerBlock)] = []
-    private var devicesListBlock: CMIOObjectPropertyListenerBlock?
+    private nonisolated(unsafe) var listenerBlocks: [(CMIOObjectID, CMIOObjectPropertyListenerBlock)] = []
+    private nonisolated(unsafe) var devicesListBlock: CMIOObjectPropertyListenerBlock?
     var onCameraStateChanged: (() -> Void)?
 
     init() {
         refreshDevices()
+    }
+
+    deinit {
+        removeAllListeners()
     }
 
     /// True if any CoreMediaIO video device is currently active anywhere on the system.
@@ -108,6 +155,23 @@ final class ExternalCameraMonitor {
         return false
     }
 
+    /// True if a CoreMediaIO video device is running, optionally excluding the built-in camera
+    /// so active `--stream` monitoring can still yield to external, virtual, or secondary cameras.
+    func isOtherCameraRunningSomewhere(excludingBuiltIn: Bool) -> Bool {
+        if deviceIDs.isEmpty {
+            refreshDevices()
+        }
+        for id in deviceIDs {
+            if excludingBuiltIn, isBuiltInDevice(deviceID: id) {
+                continue
+            }
+            if queryIsRunningSomewhere(deviceID: id) {
+                return true
+            }
+        }
+        return false
+    }
+
     func startListening() {
         stopListening()
         attachDeviceListListener()
@@ -115,14 +179,27 @@ final class ExternalCameraMonitor {
     }
 
     func stopListening() {
-        detachPerDeviceListeners()
+        removeAllListeners()
+    }
+
+    private nonisolated func removeAllListeners() {
+        var perDeviceAddress = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeWildcard),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+        )
+        for (id, block) in listenerBlocks {
+            CMIOObjectRemovePropertyListenerBlock(id, &perDeviceAddress, DispatchQueue.main, block)
+        }
+        listenerBlocks.removeAll()
+
         if let block = devicesListBlock {
-            var address = CMIOObjectPropertyAddress(
+            var listAddress = CMIOObjectPropertyAddress(
                 mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
                 mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
                 mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
             )
-            CMIOObjectRemovePropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &address, DispatchQueue.main, block)
+            CMIOObjectRemovePropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &listAddress, DispatchQueue.main, block)
             devicesListBlock = nil
         }
     }
@@ -208,6 +285,28 @@ final class ExternalCameraMonitor {
         deviceIDs = status == noErr ? ids : []
     }
 
+    private func isBuiltInDevice(deviceID: CMIOObjectID) -> Bool {
+        var address = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyTransportType),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+        )
+        guard CMIOObjectHasProperty(deviceID, &address) else { return false }
+
+        var transportType: UInt32 = 0
+        var dataUsed: UInt32 = 0
+        let status = CMIOObjectGetPropertyData(
+            deviceID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<UInt32>.size),
+            &dataUsed,
+            &transportType
+        )
+        return status == noErr && transportType == Self.builtInTransportType
+    }
+
     private func queryIsRunningSomewhere(deviceID: CMIOObjectID) -> Bool {
         var address = CMIOObjectPropertyAddress(
             mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
@@ -234,28 +333,64 @@ final class ExternalCameraMonitor {
 /// Zero-cost system gates: display sleep, screen lock, HID inactivity, Low Power Mode, and thermal state.
 @MainActor
 final class SystemPowerGate {
-    private var isDisplayAsleep: Bool = false
-    private var isScreenLocked: Bool = false
-    private var isSessionResigned: Bool = false
+    private var state: SystemPowerGateState
 
     var isScreenUnavailable: Bool {
-        isDisplayAsleep || isScreenLocked || isSessionResigned
+        state.isScreenUnavailable
     }
 
-    private(set) var isLowPowerMode: Bool = false
-    private(set) var thermalState: ProcessInfo.ThermalState = .nominal
+    var isDisplayAsleepOrLockedOrResigned: Bool {
+        state.isScreenUnavailable
+    }
+
+    var isLowPowerMode: Bool {
+        state.isLowPowerMode
+    }
+
+    var thermalState: ProcessInfo.ThermalState {
+        state.thermalState
+    }
 
     var onGateChanged: (() -> Void)?
 
-    private var workspaceObservers: [NSObjectProtocol] = []
-    private var defaultObservers: [NSObjectProtocol] = []
-    private var distributedObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var defaultObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var distributedObservers: [NSObjectProtocol] = []
 
     init() {
         // Per NSProcessInfo.h: read thermalState BEFORE registering thermalStateDidChangeNotification.
-        self.thermalState = ProcessInfo.processInfo.thermalState
-        self.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        // Note: CGSSessionScreenIsLocked is undocumented; parseSessionLocked safely defaults to false.
+        let initialLocked = SystemPowerGateState.parseSessionLocked(
+            from: CGSessionCopyCurrentDictionary() as? [String: Any]
+        )
+        self.state = SystemPowerGateState(
+            isDisplayAsleep: false,
+            isScreenLocked: initialLocked,
+            isSessionResigned: false,
+            isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            thermalState: ProcessInfo.processInfo.thermalState
+        )
         installObservers()
+    }
+
+    deinit {
+        let ws = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            ws.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+
+        let nc = NotificationCenter.default
+        for obs in defaultObservers {
+            nc.removeObserver(obs)
+        }
+        defaultObservers.removeAll()
+
+        let dnc = DistributedNotificationCenter.default()
+        for obs in distributedObservers {
+            dnc.removeObserver(obs)
+        }
+        distributedObservers.removeAll()
     }
 
     /// Seconds since last keyboard, mouse, or trackpad input.
@@ -265,16 +400,16 @@ final class SystemPowerGate {
     }
 
     var isLowPowerOrWarm: Bool {
-        isLowPowerMode || thermalState == .serious
+        state.isLowPowerOrWarm
     }
 
     /// Recommended continuous capture cadence (seconds between Vision evaluations).
     var continuousIntervalSec: TimeInterval {
-        isLowPowerOrWarm ? 3.0 : 2.0
+        state.continuousIntervalSec
     }
 
     var isThermalCritical: Bool {
-        thermalState == .critical
+        state.isThermalCritical
     }
 
     private func installObservers() {
@@ -282,7 +417,7 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isDisplayAsleep = true
+                    self?.state.screensDidSleep()
                     self?.onGateChanged?()
                 }
             }
@@ -290,7 +425,7 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isDisplayAsleep = true
+                    self?.state.systemWillSleep()
                     self?.onGateChanged?()
                 }
             }
@@ -298,7 +433,7 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isDisplayAsleep = false
+                    self?.state.screensDidWake()
                     self?.onGateChanged?()
                 }
             }
@@ -306,7 +441,8 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isDisplayAsleep = false
+                    // Dark Wake fires didWakeNotification without waking the display; keep isDisplayAsleep latched.
+                    self?.state.systemDidWake()
                     self?.onGateChanged?()
                 }
             }
@@ -314,7 +450,7 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isSessionResigned = true
+                    self?.state.sessionDidResign()
                     self?.onGateChanged?()
                 }
             }
@@ -322,7 +458,7 @@ final class SystemPowerGate {
         workspaceObservers.append(
             ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isSessionResigned = false
+                    self?.state.sessionDidBecomeActive()
                     self?.onGateChanged?()
                 }
             }
@@ -332,7 +468,7 @@ final class SystemPowerGate {
         defaultObservers.append(
             nc.addObserver(forName: NSNotification.Name.NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+                    self?.state.updateLowPowerMode(ProcessInfo.processInfo.isLowPowerModeEnabled)
                     self?.onGateChanged?()
                 }
             }
@@ -340,7 +476,7 @@ final class SystemPowerGate {
         defaultObservers.append(
             nc.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.thermalState = ProcessInfo.processInfo.thermalState
+                    self?.state.updateThermalState(ProcessInfo.processInfo.thermalState)
                     self?.onGateChanged?()
                 }
             }
@@ -350,7 +486,7 @@ final class SystemPowerGate {
         distributedObservers.append(
             dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isScreenLocked = true
+                    self?.state.screenDidLock()
                     self?.onGateChanged?()
                 }
             }
@@ -358,7 +494,7 @@ final class SystemPowerGate {
         distributedObservers.append(
             dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.isScreenLocked = false
+                    self?.state.screenDidUnlock()
                     self?.onGateChanged?()
                 }
             }

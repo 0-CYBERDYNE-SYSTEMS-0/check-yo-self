@@ -2,38 +2,54 @@
 import PackageDescription
 
 let package = Package(
-    name: "TooClose",
+    name: "check-yo-self",
     platforms: [
         .macOS(.v15)
     ],
     products: [
-        .library(name: "TooCloseCore", targets: ["TooCloseCore"]),
-        .executable(name: "TooClose", targets: ["TooCloseApp"])
+        .library(name: "CheckYoSelfCore", targets: ["CheckYoSelfCore"]),
+        .library(name: "CheckYoSelfRuntime", targets: ["CheckYoSelfRuntime"]),
+        .executable(name: "check-yo-self", targets: ["CheckYoSelfApp"])
     ],
     targets: [
         .target(
-            name: "TooCloseCore",
-            path: "Sources/TooCloseCore"
+            name: "CheckYoSelfCore",
+            path: "Sources/CheckYoSelfCore"
+        ),
+        .target(
+            name: "CheckYoSelfRuntime",
+            dependencies: ["CheckYoSelfCore"],
+            path: "Sources/CheckYoSelfRuntime",
+            linkerSettings: [
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("Security")
+            ]
         ),
         .executableTarget(
-            name: "TooCloseApp",
-            dependencies: ["TooCloseCore"],
-            path: "Sources/TooCloseApp",
+            name: "CheckYoSelfApp",
+            dependencies: ["CheckYoSelfCore", "CheckYoSelfRuntime"],
+            path: "Sources/CheckYoSelfApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreMediaIO"),
-                .linkedFramework("CoreMotion"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("QuartzCore"),
+                .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
         .testTarget(
-            name: "TooCloseCoreTests",
-            dependencies: ["TooCloseCore"],
-            path: "Tests/TooCloseCoreTests"
+            name: "CheckYoSelfCoreTests",
+            dependencies: ["CheckYoSelfCore"],
+            path: "Tests/CheckYoSelfCoreTests"
+        ),
+        .testTarget(
+            name: "CheckYoSelfRuntimeTests",
+            dependencies: ["CheckYoSelfCore", "CheckYoSelfRuntime"],
+            path: "Tests/CheckYoSelfRuntimeTests"
         )
     ]
 )

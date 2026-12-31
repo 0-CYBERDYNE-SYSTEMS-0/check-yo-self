@@ -16,9 +16,13 @@ public enum CheckSchedule: String, CaseIterable, Codable, Sendable {
         case .every10s: "Every 10 seconds (Balanced Pulse)"
         case .every15s: "Every 15 seconds (Battery Saver)"
         case .every20s: "Every 20 seconds (Ultra Light)"
-        case .continuous: "Every 2 seconds (Plugged-In Only — High Camera CPU)"
+        case .continuous: "Every 2 seconds (Recommended Plugged In — High Camera CPU)"
         case .airPodsOnly: "AirPods Only (Zero Camera)"
         }
+    }
+
+    public static var pilotCases: [CheckSchedule] {
+        allCases.filter { $0 != .airPodsOnly }
     }
 
     public var shortLabel: String {
@@ -345,11 +349,12 @@ public struct AlertAppearance: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.preset = try c.decodeIfPresent(AlertColorPreset.self, forKey: .preset) ?? .amber
-        self.customHex = try c.decodeIfPresent(String.self, forKey: .customHex) ?? "#FF8C1E"
-        let rawIntensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.72
-        self.intensity = min(1.0, max(0.25, rawIntensity))
-        self.meterColorMode = try c.decodeIfPresent(MeterColorMode.self, forKey: .meterColorMode) ?? .trafficLight
+        self.preset = (try? c.decode(AlertColorPreset.self, forKey: .preset)) ?? .amber
+        self.customHex = (try? c.decode(String.self, forKey: .customHex)) ?? "#FF8C1E"
+        let rawIntensity = (try? c.decode(Double.self, forKey: .intensity)) ?? 0.72
+        let safeIntensity = rawIntensity.isFinite ? rawIntensity : 0.72
+        self.intensity = min(1.0, max(0.25, safeIntensity))
+        self.meterColorMode = (try? c.decode(MeterColorMode.self, forKey: .meterColorMode)) ?? .trafficLight
     }
 
     public var resolvedRGB: AlertRGB {
@@ -435,6 +440,9 @@ public enum PauseReason: Equatable, Sendable {
     case thermalCritical
     case waitingForPermission
     case waitingForAirPods
+    case tooCloseConflict
+    case legacyAirPodsUnavailable
+    case cameraCircuitBreakerTripped
 
     public var summary: String {
         switch self {
@@ -457,6 +465,12 @@ public enum PauseReason: Equatable, Sendable {
             return "Camera access needed"
         case .waitingForAirPods:
             return "Waiting for AirPods"
+        case .tooCloseConflict:
+            return "Paused — TooClose is running"
+        case .legacyAirPodsUnavailable:
+            return "Paused — AirPods Only is not included in v0.4.0"
+        case .cameraCircuitBreakerTripped:
+            return "Paused — camera error (click Retry Camera)"
         }
     }
 }
@@ -472,6 +486,7 @@ public struct VisionSample: Sendable, Equatable {
     public let rollRad: Double             // Head tilt sideways
     public let lidAngleDeg: Double?        // MacBook hinge angle in degrees
     public let inferenceMs: Double
+    public let hasValidPose: Bool
 
     public init(
         timestamp: Date,
@@ -483,7 +498,8 @@ public struct VisionSample: Sendable, Equatable {
         yawRad: Double,
         rollRad: Double,
         lidAngleDeg: Double? = nil,
-        inferenceMs: Double = 0
+        inferenceMs: Double = 0,
+        hasValidPose: Bool = true
     ) {
         self.timestamp = timestamp
         self.faceScale = faceScale ?? faceHeight
@@ -495,6 +511,7 @@ public struct VisionSample: Sendable, Equatable {
         self.rollRad = rollRad
         self.lidAngleDeg = lidAngleDeg
         self.inferenceMs = inferenceMs
+        self.hasValidPose = hasValidPose
     }
 }
 
@@ -519,6 +536,19 @@ public struct CameraBaseline: Codable, Equatable, Sendable {
 
     public var effectiveScale: Double {
         faceScale ?? faceHeight
+    }
+
+    public var isValid: Bool {
+        guard effectiveScale.isFinite, (0.03...1.5).contains(effectiveScale),
+              faceHeight.isFinite, (0.03...1.5).contains(faceHeight),
+              midY.isFinite, (0.0...1.0).contains(midY),
+              pitchRad.isFinite, abs(pitchRad) <= .pi else {
+            return false
+        }
+        if let lid = lidAngleDeg {
+            return lid.isFinite && (0.0...185.0).contains(lid)
+        }
+        return true
     }
 
     public init(
@@ -572,6 +602,14 @@ public struct CalibrationBaseline: Codable, Equatable, Sendable {
             return camera != nil
         }
         return airPodsPitchRad != nil
+    }
+
+    public var isValidForStorage: Bool {
+        guard camera?.isValid ?? true else { return false }
+        if let airPodsPitchRad {
+            return airPodsPitchRad.isFinite && abs(airPodsPitchRad) <= .pi
+        }
+        return true
     }
 }
 
