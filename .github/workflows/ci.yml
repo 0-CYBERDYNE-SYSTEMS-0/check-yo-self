@@ -40,3 +40,19 @@ jobs:
 
       - name: Verify release bundle & hygiene
         run: ./scripts/verify-release.sh --ci --allow-adhoc
+
+      - name: Package direct-download .zip and .dmg
+        run: |
+          ./scripts/package-download.sh --version 0.4.0 --bundle build/check-yo-self.app
+          (cd build/release-artifacts && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Upload macOS 15 release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-yo-self-macos-15-arm64
+          path: |
+            build/release-artifacts/check-yo-self-*-arm64.dmg
+            build/release-artifacts/check-yo-self-*-arm64.zip
+            build/release-artifacts/SHA256SUMS.txt
+            build/release-artifacts/build-manifest.json
+          if-no-files-found: error

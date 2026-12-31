@@ -63,12 +63,25 @@ ditto "${BUNDLE_PATH}" "${DMG_STAGE}/${APP_NAME}.app"
 ln -s /Applications "${DMG_STAGE}/Applications"
 
 echo "Creating ${DMG_PATH}..."
-hdiutil create \
-    -volname "Check Yo Self ${VERSION}" \
-    -srcfolder "${DMG_STAGE}" \
-    -ov \
-    -format UDZO \
-    "${DMG_PATH}" >/dev/null
+DMG_CREATED=0
+for attempt in 1 2 3; do
+    if hdiutil create \
+        -volname "Check Yo Self ${VERSION}" \
+        -srcfolder "${DMG_STAGE}" \
+        -ov \
+        -format UDZO \
+        "${DMG_PATH}" >/dev/null; then
+        DMG_CREATED=1
+        break
+    fi
+    echo "hdiutil create attempt ${attempt} failed; retrying..." >&2
+    rm -f "${DMG_PATH}"
+    sleep 2
+done
+if [[ "${DMG_CREATED}" -ne 1 ]]; then
+    echo "Error: hdiutil create failed after 3 attempts." >&2
+    exit 1
+fi
 
 echo "Validating archives..."
 unzip -t "${ZIP_PATH}" >/dev/null
