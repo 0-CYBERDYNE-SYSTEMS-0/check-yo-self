@@ -1,7 +1,7 @@
 import Foundation
-import TooCloseCore
+import CheckYoSelfCore
 
-/// Newline-delimited JSON event emitted by `TooClose --probe` / `TooClose --stream`
+/// Newline-delimited JSON event emitted by `check-yo-self --probe` / `check-yo-self --stream`
 /// and parsed by the 13 MB menu-bar host process.
 struct ProbeWireEvent: Codable, Sendable {
     enum Kind: String, Codable, Sendable {

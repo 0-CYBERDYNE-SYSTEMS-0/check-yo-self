@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CERT_NAME="${1:-TooClose Local Signing}"
+CERT_NAME="${1:-CheckYoSelf Local Signing}"
 KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 # Check if certificate already exists in login keychain
@@ -13,7 +13,7 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-PASS="tooclose-local-import"
+PASS="checkyoself-local-import"
 
 echo "Creating 10-year local code-signing certificate '${CERT_NAME}'..."
 openssl req -x509 -newkey rsa:2048 -days 3650 -nodes \

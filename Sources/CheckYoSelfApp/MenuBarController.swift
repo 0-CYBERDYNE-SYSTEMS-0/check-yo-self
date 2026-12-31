@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import ServiceManagement
-import TooCloseCore
+import CheckYoSelfCore
 
 /// Top-level macOS menu-bar coordinator (~13 MB lifetime footprint).
 /// NEVER initializes AVCaptureSession or Vision in-process: delegates all camera checks to
@@ -221,11 +221,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         launchAtLoginItem.target = self
         menu.addItem(launchAtLoginItem)
 
-        let howItWorks = NSMenuItem(title: "How TooClose Works…", action: #selector(showHowItWorks), keyEquivalent: "")
+        let howItWorks = NSMenuItem(title: "How Check Yo Self Works…", action: #selector(showHowItWorks), keyEquivalent: "")
         howItWorks.target = self
         menu.addItem(howItWorks)
 
-        let quitItem = NSMenuItem(title: "Quit TooClose", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Check Yo Self", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }
@@ -870,14 +870,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             titleSuffix = ""
         }
 
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "TooClose Posture")
-            ?? NSImage(systemSymbolName: "eye", accessibilityDescription: "TooClose Posture")
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Check Yo Self Posture")
+            ?? NSImage(systemSymbolName: "eye", accessibilityDescription: "Check Yo Self Posture")
         image?.isTemplate = !machine.state.isAlerting
 
         button.contentTintColor = machine.state.isAlerting ? settings.alertAppearance.resolvedRGB.nsColor : nil
         button.image = image
         button.title = titleSuffix
-        button.toolTip = "TooClose — \(machine.state.plainEnglishStatus)"
+        button.toolTip = "Check Yo Self — \(machine.state.plainEnglishStatus)"
     }
 
     private func statusDotPrefix(for state: PostureState) -> String {
@@ -1159,7 +1159,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         } catch {
             let alert = NSAlert()
             alert.messageText = "Could Not Update Launch at Login"
-            alert.informativeText = "Make sure TooClose.app is running from /Applications.\n\nDetails: \(error.localizedDescription)"
+            alert.informativeText = "Make sure check-yo-self.app is running from /Applications.\n\nDetails: \(error.localizedDescription)"
             alert.alertStyle = .warning
             alert.addButton(withTitle: "Open Login Items Settings")
             alert.addButton(withTitle: "OK")
@@ -1179,11 +1179,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func showHowItWorks() {
         let alert = NSAlert()
-        alert.messageText = "How TooClose Works"
+        alert.messageText = "How Check Yo Self Works"
         alert.informativeText = """
         1. Sit comfortably upright and click "Calibrate Upright Posture (2s)".
 
-        2. In Smart Pulse mode (default), TooClose stays at ~13 MB RAM and 0% camera CPU—spawning a tiny 0.5-second check every 8 seconds while you're actively working (18 seconds while reading), then exiting so macOS frees 100% of camera memory immediately.
+        2. In Smart Pulse mode (default), Check Yo Self stays at ~13 MB RAM and 0% camera CPU—spawning a tiny 0.5-second check every 8 seconds while you're actively working (18 seconds while reading), then exiting so macOS frees 100% of camera memory immediately.
 
         3. Click "Open Live Posture Meter" anytime for a tiny draggable corner card with live Lean-In and Duck/Slouch bars, 1-click Recalibrate, and × Close (auto-closes after 90s away).
 

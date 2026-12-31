@@ -1,6 +1,6 @@
 import CoreMotion
 import Foundation
-import TooCloseCore
+import CheckYoSelfCore
 
 /// Optional zero-camera, zero-LED posture sensor using AirPods 3/4 / Pro / Max head-motion IMU.
 /// Throttled to ~2 Hz on a background operation queue so Bluetooth & CPU impact stay negligible.
@@ -9,7 +9,7 @@ final class AirPodsPostureProvider: NSObject, CMHeadphoneMotionManagerDelegate, 
     private let lock = NSLock()
     private let queue: OperationQueue = {
         let q = OperationQueue()
-        q.name = "com.tooclose.airpods"
+        q.name = "com.checkyoself.airpods"
         q.maxConcurrentOperationCount = 1
         q.qualityOfService = .utility
         return q

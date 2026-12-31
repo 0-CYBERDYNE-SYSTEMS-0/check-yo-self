@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import TooCloseCore
+import CheckYoSelfCore
 
 /// Atomic once-only exit coordinator so completion, SIGTERM, SIGINT, and stdin EOF
 /// never race each other into `stopImmediatelyOnExit()` / `fflush` / `exit`.
@@ -14,7 +14,7 @@ private final class WorkerExitCoordinator: @unchecked Sendable {
     }
 
     /// Exits cleanly once. Pass `stopCapture: false` when called from inside `CaptureController`'s
-    /// completion callback (which runs on `com.tooclose.capture` AFTER `stopSessionLocked()` already ran).
+    /// completion callback (which runs on `com.checkyoself.capture` AFTER `stopSessionLocked()` already ran).
     func exitOnce(code: Int32 = 0, stopCapture: Bool) {
         lock.lock()
         if didStartExit {
@@ -36,8 +36,8 @@ private final class WorkerExitCoordinator: @unchecked Sendable {
     }
 }
 
-/// Headless, ephemeral camera + Vision worker invoked via `TooClose --probe` (one-shot)
-/// or `TooClose --stream --interval <sec>`.
+/// Headless, ephemeral camera + Vision worker invoked via `check-yo-self --probe` (one-shot)
+/// or `check-yo-self --stream --interval <sec>`.
 /// Never initializes AppKit/WindowServer; on exit the macOS kernel immediately reclaims
 /// 100% of AVFoundation/CMIO/IOSurface/SceneKit/Vision RAM (~200 MB) and drops `cameracaptured` to 0% CPU.
 enum ProbeWorker {
@@ -64,7 +64,7 @@ enum ProbeWorker {
             return .finishBurst
         }
 
-        // Note: `runSingleBurst` completion executes on `com.tooclose.capture` AFTER `stopSessionLocked()`
+        // Note: `runSingleBurst` completion executes on `com.checkyoself.capture` AFTER `stopSessionLocked()`
         // has already stopped the session and restored Center Stage, so pass `stopCapture: false`.
         capture.runSingleBurst(timeoutSec: timeoutSec) { foundFace in
             if !foundFace {
@@ -104,7 +104,7 @@ enum ProbeWorker {
 
         capture.startContinuous(minIntervalSec: max(0.30, intervalSec)) { reason in
             emit(.error(reason))
-            // Callback runs on `com.tooclose.capture` when camera did not start, so skip `queue.sync`.
+            // Callback runs on `com.checkyoself.capture` when camera did not start, so skip `queue.sync`.
             exitCoord.exitOnce(code: 1, stopCapture: false)
         }
 
@@ -128,7 +128,7 @@ enum ProbeWorker {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
 
-        let q = DispatchQueue(label: "com.tooclose.worker.signals", qos: .utility)
+        let q = DispatchQueue(label: "com.checkyoself.worker.signals", qos: .utility)
         var retainers: [any DispatchSourceProtocol] = []
 
         for sig in [SIGTERM, SIGINT] {

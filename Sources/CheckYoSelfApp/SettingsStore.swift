@@ -1,18 +1,18 @@
 import Foundation
-import TooCloseCore
+import CheckYoSelfCore
 
 @MainActor
 final class SettingsStore {
     private let defaults = UserDefaults.standard
 
     private enum Keys {
-        static let checkSchedule = "tooclose.checkSchedule"
-        static let holdDuration = "tooclose.holdDuration"
-        static let alertStyle = "tooclose.alertStyle"
-        static let alertAppearance = "tooclose.alertAppearance"
-        static let sensitivity = "tooclose.sensitivity"
-        static let baseline = "tooclose.baseline"
-        static let liveMeterDrawer = "tooclose.liveMeterDrawer"
+        static let checkSchedule = "checkyoself.checkSchedule"
+        static let holdDuration = "checkyoself.holdDuration"
+        static let alertStyle = "checkyoself.alertStyle"
+        static let alertAppearance = "checkyoself.alertAppearance"
+        static let sensitivity = "checkyoself.sensitivity"
+        static let baseline = "checkyoself.baseline"
+        static let liveMeterDrawer = "checkyoself.liveMeterDrawer"
     }
 
     var checkSchedule: CheckSchedule {

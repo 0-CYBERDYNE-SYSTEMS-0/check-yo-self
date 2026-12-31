@@ -1,6 +1,6 @@
 import AppKit
 import QuartzCore
-import TooCloseCore
+import CheckYoSelfCore
 
 struct LiveMeterConfig {
     let state: PostureState

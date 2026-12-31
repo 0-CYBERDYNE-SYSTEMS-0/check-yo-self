@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Launches and manages the ephemeral same-binary camera+Vision worker (`TooClose --probe` / `--stream`).
+/// Launches and manages the ephemeral same-binary camera+Vision worker (`check-yo-self --probe` / `--stream`).
 /// Keeps the menu-bar host process completely free of AVFoundation/CMIO/Vision/SceneKit memory (~12-14 MB lifetime RSS!).
 @MainActor
 final class ProbeProcessManager {

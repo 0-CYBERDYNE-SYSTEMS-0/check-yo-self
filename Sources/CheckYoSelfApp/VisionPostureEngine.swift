@@ -1,6 +1,6 @@
 import CoreVideo
 import Foundation
-import TooCloseCore
+import CheckYoSelfCore
 import Vision
 
 /// Ultra-light, single-pass Apple Vision face geometry engine running on Apple Neural Engine (ANE).

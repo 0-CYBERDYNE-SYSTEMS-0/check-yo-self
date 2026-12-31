@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="TooClose"
+APP_NAME="check-yo-self"
 APP_BUNDLE="${ROOT_DIR}/build/${APP_NAME}.app"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"
@@ -39,13 +39,13 @@ cat > "${CONTENTS}/Info.plist" <<'EOF'
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>TooClose</string>
+    <string>check-yo-self</string>
     <key>CFBundleIdentifier</key>
-    <string>com.tooclose.app</string>
+    <string>com.checkyoself.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>TooClose</string>
+    <string>Check Yo Self</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -59,23 +59,23 @@ cat > "${CONTENTS}/Info.plist" <<'EOF'
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSCameraUsageDescription</key>
-    <string>TooClose uses your MacBook camera briefly and locally on the Apple Neural Engine to notice when you lean too close or slouch. No images are ever saved or sent anywhere.</string>
+    <string>Check Yo Self uses your MacBook camera briefly and locally on the Apple Neural Engine to notice when you lean too close or slouch. No images are ever saved or sent anywhere.</string>
     <key>NSMotionUsageDescription</key>
-    <string>TooClose optionally reads AirPods head-tilt motion for camera-free posture reminders.</string>
+    <string>Check Yo Self optionally reads AirPods head-tilt motion for camera-free posture reminders.</string>
 </dict>
 </plist>
 EOF
 
 # Pick the most stable code-signing identity available so macOS TCC Camera permission
 # stays bound to a persistent certificate requirement instead of a volatile ad-hoc cdhash:
-# 1. Explicit TOOCLOSE_SIGN_IDENTITY env var
-# 2. Local persistent cert "TooClose Local Signing" (from ./scripts/setup-signing.sh)
+# 1. Explicit CHECKYOSELF_SIGN_IDENTITY env var
+# 2. Local persistent cert "CheckYoSelf Local Signing" (from ./scripts/setup-signing.sh)
 # 3. Any installed Developer ID Application or Apple Development identity
 # 4. Ad-hoc fallback ("-")
-SIGN_ID="${TOOCLOSE_SIGN_IDENTITY:-}"
+SIGN_ID="${CHECKYOSELF_SIGN_IDENTITY:-}"
 if [[ -z "${SIGN_ID}" ]]; then
-    if security find-identity -p codesigning "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q "TooClose Local Signing"; then
-        SIGN_ID="TooClose Local Signing"
+    if security find-identity -p codesigning "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q "CheckYoSelf Local Signing"; then
+        SIGN_ID="CheckYoSelf Local Signing"
     else
         SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application|Apple Development/ {print $2; exit}' || true)"
     fi
@@ -83,10 +83,10 @@ fi
 
 if [[ -n "${SIGN_ID}" ]]; then
     echo "Signing with persistent identity: ${SIGN_ID}"
-    codesign --force --deep --sign "${SIGN_ID}" --identifier com.tooclose.app "${APP_BUNDLE}"
+    codesign --force --deep --sign "${SIGN_ID}" --identifier com.checkyoself.app "${APP_BUNDLE}"
 else
     echo "Signing ad-hoc (run ./scripts/setup-signing.sh once for persistent signing across rebuilds)"
-    codesign --force --deep --sign - --identifier com.tooclose.app "${APP_BUNDLE}"
+    codesign --force --deep --sign - --identifier com.checkyoself.app "${APP_BUNDLE}"
 fi
 
 echo "Designated requirement:"

@@ -2,23 +2,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "TooClose",
+    name: "check-yo-self",
     platforms: [
         .macOS(.v15)
     ],
     products: [
-        .library(name: "TooCloseCore", targets: ["TooCloseCore"]),
-        .executable(name: "TooClose", targets: ["TooCloseApp"])
+        .library(name: "CheckYoSelfCore", targets: ["CheckYoSelfCore"]),
+        .executable(name: "check-yo-self", targets: ["CheckYoSelfApp"])
     ],
     targets: [
         .target(
-            name: "TooCloseCore",
-            path: "Sources/TooCloseCore"
+            name: "CheckYoSelfCore",
+            path: "Sources/CheckYoSelfCore"
         ),
         .executableTarget(
-            name: "TooCloseApp",
-            dependencies: ["TooCloseCore"],
-            path: "Sources/TooCloseApp",
+            name: "CheckYoSelfApp",
+            dependencies: ["CheckYoSelfCore"],
+            path: "Sources/CheckYoSelfApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
@@ -31,9 +31,9 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "TooCloseCoreTests",
-            dependencies: ["TooCloseCore"],
-            path: "Tests/TooCloseCoreTests"
+            name: "CheckYoSelfCoreTests",
+            dependencies: ["CheckYoSelfCore"],
+            path: "Tests/CheckYoSelfCoreTests"
         )
     ]
 )

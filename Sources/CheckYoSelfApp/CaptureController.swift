@@ -18,7 +18,7 @@ enum CaptureFrameDisposition: Sendable {
 /// - Disables Center Stage *only* while capturing and restores `.user` immediately on stop
 /// - Supports both Eco Burst (camera OFF between checks) and software-gated Continuous streaming
 final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.tooclose.capture", qos: .utility)
+    private let queue = DispatchQueue(label: "com.checkyoself.capture", qos: .utility)
     private let stateLock = NSLock()
 
     private var session: AVCaptureSession?

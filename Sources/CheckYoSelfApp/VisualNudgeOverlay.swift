@@ -1,6 +1,6 @@
 import AppKit
 import QuartzCore
-import TooCloseCore
+import CheckYoSelfCore
 
 extension AlertRGB {
     var nsColor: NSColor {
@@ -307,12 +307,12 @@ private final class AlertEffectCanvasView: NSView {
         pulse.autoreverses = true
         pulse.repeatCount = .infinity
         pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        layer.add(pulse, forKey: "tooclose.breathe")
+        layer.add(pulse, forKey: "checkyoself.breathe")
     }
 
     func stopBreathing() {
         isBreathing = false
-        layer?.removeAnimation(forKey: "tooclose.breathe")
+        layer?.removeAnimation(forKey: "checkyoself.breathe")
         layer?.opacity = 1.0
     }
 

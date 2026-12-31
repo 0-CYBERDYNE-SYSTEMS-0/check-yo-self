@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import TooCloseCore
+@testable import CheckYoSelfCore
 
 @Suite("PostureStateMachine v2")
 struct PostureStateMachineTests {
