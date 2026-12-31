@@ -15,7 +15,8 @@ struct PostureStateMachineTests {
         pitchRad: Double = 0.0,
         yawRad: Double = 0.0,
         rollRad: Double = 0.0,
-        lidAngleDeg: Double? = 98.0
+        lidAngleDeg: Double? = 98.0,
+        hasValidPose: Bool = true
     ) -> VisionSample {
         VisionSample(
             timestamp: t0.addingTimeInterval(offset),
@@ -27,7 +28,8 @@ struct PostureStateMachineTests {
             yawRad: yawRad,
             rollRad: rollRad,
             lidAngleDeg: lidAngleDeg,
-            inferenceMs: 2.5
+            inferenceMs: 2.5,
+            hasValidPose: hasValidPose
         )
     }
 
@@ -335,5 +337,246 @@ struct PostureStateMachineTests {
         machine.cancelCalibration(for: .smartPulse, reason: "Timeout", at: t0.addingTimeInterval(20.0))
         #expect(machine.state == .good)
         #expect(machine.baseline == original)
+    }
+
+    @Test("34 degree yaw stays .good across strict, normal, and relaxed presets without 1/cos(yaw) inflation")
+    func yaw34DegreesStaysGood() {
+        let yaw34 = 34.0 * .pi / 180.0
+        for preset in [SensitivityPreset.strict, .normal, .relaxed] {
+            var machine = calibratedMachine(sensitivity: preset, holdDuration: .snappy)
+            let state = machine.ingest(
+                vision: makeSample(offset: 10.0, yawRad: yaw34),
+                isBurstSample: true
+            )
+            #expect(state == .good)
+            #expect(abs(machine.latestMetrics?.distanceChangePercent ?? 99.0) < 0.1)
+        }
+    }
+
+    @Test("45 degree glance clears active alert after 4s without resetting recovery timer")
+    func glance45DegreesClearsActiveAlert() {
+        let yaw45 = 45.0 * .pi / 180.0
+        var machine = calibratedMachine(sensitivity: .normal, holdDuration: .snappy)
+        // Trigger a low-face slouching alert so we also verify glance never triggers false missing-face slouch.
+        machine.ingest(vision: makeSample(offset: 10.0, faceMidY: 0.45, faceMinY: 0.02), isBurstSample: true)
+        let alerted = machine.ingest(vision: makeSample(offset: 11.7, faceMidY: 0.45, faceMinY: 0.02), isBurstSample: false)
+        #expect(alerted.isAlerting == true)
+
+        let g1 = machine.ingest(vision: makeSample(offset: 12.0, yawRad: yaw45), isBurstSample: false)
+        #expect(g1.isAlerting == true)
+        #expect(machine.decisionTraces.last?.tag == "SKIP")
+
+        let g2 = machine.ingest(vision: makeSample(offset: 15.5, yawRad: yaw45), isBurstSample: false)
+        #expect(g2.isAlerting == true)
+
+        let g3 = machine.ingest(vision: makeSample(offset: 16.0, yawRad: yaw45), isBurstSample: false)
+        #expect(g3 == .good)
+        #expect(machine.decisionTraces.last?.tag == "SKIP")
+    }
+
+    @Test("0.80..1.00 hysteresis band clears .confirming after 2s while .alerting holds")
+    func hysteresisBandExitsConfirmingButHoldsAlerting() {
+        var confirmingMachine = calibratedMachine(sensitivity: .normal, holdDuration: .forgiving)
+        // Trigger confirming (.tooClose): ratio = 0.50 / 0.42 = 1.190 (+19% > +16%)
+        let s1 = confirmingMachine.ingest(vision: makeSample(offset: 10.0, faceScale: 0.50, faceHeight: 0.50), isBurstSample: true)
+        if case .confirming = s1 {} else {
+            Issue.record("Expected confirming, got \(s1)")
+        }
+
+        // Feed band sample (~0.86 progress): EMA drops into 0.80..1.00 by offset 11.0
+        _ = confirmingMachine.ingest(vision: makeSample(offset: 10.5, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        let bandStart = confirmingMachine.ingest(vision: makeSample(offset: 11.0, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        if case .confirming = bandStart {} else {
+            Issue.record("Expected confirming at band start, got \(bandStart)")
+        }
+        let prog = confirmingMachine.latestMetrics?.distanceProgress ?? 0
+        #expect(prog > 0.80 && prog < 1.00)
+
+        let bandMid = confirmingMachine.ingest(vision: makeSample(offset: 12.5, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        if case .confirming = bandMid {} else {
+            Issue.record("Expected confirming before 2s elapsed below trigger, got \(bandMid)")
+        }
+
+        let bandCleared = confirmingMachine.ingest(vision: makeSample(offset: 13.1, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        #expect(bandCleared == .good)
+
+        // Alerting keeps the 0.80/0.78 clear band and does NOT exit at ~0.88 progress even after >2s.
+        var alertingMachine = calibratedMachine(sensitivity: .normal, holdDuration: .snappy)
+        alertingMachine.ingest(vision: makeSample(offset: 10.0, faceScale: 0.50, faceHeight: 0.50), isBurstSample: true)
+        let alerted = alertingMachine.ingest(vision: makeSample(offset: 11.7, faceScale: 0.50, faceHeight: 0.50), isBurstSample: false)
+        #expect(alerted.isAlerting == true)
+
+        _ = alertingMachine.ingest(vision: makeSample(offset: 12.0, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        _ = alertingMachine.ingest(vision: makeSample(offset: 12.5, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        let stillAlerting = alertingMachine.ingest(vision: makeSample(offset: 16.0, faceScale: 0.478, faceHeight: 0.478), isBurstSample: false)
+        #expect(stillAlerting.isAlerting == true)
+    }
+
+    @Test("didChangeSchedule clears stale alert while reconcileSchedule remains non-destructive")
+    func didChangeScheduleVsReconcileSchedule() {
+        var machine = calibratedMachine(sensitivity: .normal, holdDuration: .snappy)
+        machine.ingest(vision: makeSample(offset: 10.0, faceScale: 0.50, faceHeight: 0.50), isBurstSample: true)
+        let alerted = machine.ingest(vision: makeSample(offset: 11.7, faceScale: 0.50, faceHeight: 0.50), isBurstSample: false)
+        #expect(alerted.isAlerting == true)
+
+        machine.reconcileSchedule(.smartPulse)
+        machine.reconcileSchedule(.every5s)
+        #expect(machine.state.isAlerting == true)
+
+        machine.didChangeSchedule(to: .every5s)
+        #expect(machine.state == .good)
+        #expect(machine.decisionTraces.last?.tag == "GATE")
+
+        machine.didChangeSchedule(to: .airPodsOnly)
+        #expect(machine.state == .uncalibrated)
+        #expect(machine.decisionTraces.last?.tag == "GATE")
+    }
+
+    @Test("Invalid pose (hasValidPose == false) is skipped and clears alert in 4s without false slouch")
+    func invalidPoseSkippedAndClearsAlert() {
+        var calMachine = PostureStateMachine()
+        calMachine.beginCalibration()
+        calMachine.ingest(vision: makeSample(offset: 0.2, hasValidPose: false), isBurstSample: false)
+        #expect(calMachine.state == .calibrating(collected: 0, needed: 4))
+
+        var machine = calibratedMachine(sensitivity: .normal, holdDuration: .snappy)
+        machine.ingest(vision: makeSample(offset: 10.0, faceMidY: 0.45, faceMinY: 0.02), isBurstSample: true)
+        let alerted = machine.ingest(vision: makeSample(offset: 11.7, faceMidY: 0.45, faceMinY: 0.02), isBurstSample: false)
+        #expect(alerted.isAlerting == true)
+
+        let skip1 = machine.ingest(vision: makeSample(offset: 12.0, hasValidPose: false), isBurstSample: false)
+        #expect(skip1.isAlerting == true)
+        #expect(machine.decisionTraces.last?.tag == "SKIP")
+        #expect(machine.latestMetrics?.faceLostAfterDuck == false)
+
+        let skip2 = machine.ingest(vision: makeSample(offset: 15.5, hasValidPose: false), isBurstSample: false)
+        #expect(skip2.isAlerting == true)
+
+        let cleared = machine.ingest(vision: makeSample(offset: 16.0, hasValidPose: false), isBurstSample: false)
+        #expect(cleared == .good)
+        #expect(machine.decisionTraces.last?.tag == "SKIP")
+    }
+
+    @Test("monotonicNow keeps holdDuration and 4s recovery immune to wall-clock Date jumps")
+    func monotonicNowImmuneToDateJumps() {
+        var machine = calibratedMachine(sensitivity: .normal, holdDuration: .balanced)
+
+        // Forward Date jump (+3600s) must NOT prematurely escalate confirming to alerting when mono elapsed is 0.5s.
+        let s1 = machine.ingest(
+            vision: makeSample(offset: 10.0, faceScale: 0.50, faceHeight: 0.50),
+            isBurstSample: true,
+            monotonicNow: 100.0
+        )
+        if case .confirming = s1 {} else {
+            Issue.record("Expected confirming, got \(s1)")
+        }
+
+        let s2 = machine.ingest(
+            vision: makeSample(offset: 3610.0, faceScale: 0.50, faceHeight: 0.50),
+            isBurstSample: false,
+            monotonicNow: 100.5
+        )
+        if case .confirming = s2 {} else {
+            Issue.record("Expected confirming despite forward Date jump, got \(s2)")
+        }
+
+        let s3 = machine.ingest(
+            vision: makeSample(offset: 3610.1, faceScale: 0.50, faceHeight: 0.50),
+            isBurstSample: false,
+            monotonicNow: 102.1
+        )
+        #expect(s3.isAlerting == true)
+
+        // Backward Date jump (-3600s) must NOT prevent 4s missing-face recovery when mono elapsed is 4.1s.
+        let m1 = machine.ingestMissingFace(at: t0.addingTimeInterval(3620.0), userActivelyWorking: true, monotonicNow: 200.0)
+        #expect(m1.isAlerting == true)
+
+        let m2 = machine.ingestMissingFace(at: t0.addingTimeInterval(20.0), userActivelyWorking: true, monotonicNow: 204.1)
+        #expect(m2 == .good)
+    }
+
+    @Test("AlertAppearance decodes fields independently and guards non-finite intensity")
+    func alertAppearancePartialDecode() throws {
+        let json = """
+        {
+          "preset": "futureUnknownPreset",
+          "customHex": "#00D4FF",
+          "intensity": 0.42,
+          "meterColorMode": "futureUnknownMode"
+        }
+        """
+        let decoded = try JSONDecoder().decode(AlertAppearance.self, from: Data(json.utf8))
+        #expect(decoded.preset == .amber)
+        #expect(decoded.customHex == "#00D4FF")
+        #expect(decoded.intensity == 0.42)
+        #expect(decoded.meterColorMode == .trafficLight)
+
+        let nonFiniteJSON = """
+        {
+          "preset": "cyan",
+          "customHex": "#123456",
+          "intensity": "NaN",
+          "meterColorMode": "primaryTiers"
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Inf",
+            negativeInfinity: "-Inf",
+            nan: "NaN"
+        )
+        let decodedNonFinite = try decoder.decode(AlertAppearance.self, from: Data(nonFiniteJSON.utf8))
+        #expect(decodedNonFinite.preset == .cyan)
+        #expect(decodedNonFinite.customHex == "#123456")
+        #expect(decodedNonFinite.intensity == 0.72)
+        #expect(decodedNonFinite.meterColorMode == .primaryTiers)
+    }
+
+    @Test("CameraBaseline and CalibrationBaseline enforce finite range bounds")
+    func baselineBoundsValidation() {
+        let validCam = CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 98.0)
+        #expect(validCam.isValid == true)
+        #expect(CalibrationBaseline(camera: validCam, airPodsPitchRad: 0.1, calibratedAt: t0).isValidForStorage == true)
+        #expect(CalibrationBaseline(camera: nil, airPodsPitchRad: nil, calibratedAt: t0).isValidForStorage == true)
+
+        #expect(CameraBaseline(faceScale: .nan, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 98.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.02, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 98.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 1.6, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 98.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 1.1, pitchRad: 0.0, lidAngleDeg: 98.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 0.53, pitchRad: .pi + 0.1, lidAngleDeg: 98.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 186.0).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: .infinity).isValid == false)
+        #expect(CameraBaseline(faceScale: 0.42, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: nil).isValid == true)
+
+        #expect(CalibrationBaseline(camera: validCam, airPodsPitchRad: .nan, calibratedAt: t0).isValidForStorage == false)
+        #expect(CalibrationBaseline(camera: validCam, airPodsPitchRad: .pi + 0.01, calibratedAt: t0).isValidForStorage == false)
+        let badCam = CameraBaseline(faceScale: 0.01, faceHeight: 0.42, midY: 0.53, pitchRad: 0.0, lidAngleDeg: 98.0)
+        #expect(CalibrationBaseline(camera: badCam, airPodsPitchRad: 0.0, calibratedAt: t0).isValidForStorage == false)
+    }
+
+    @Test("CheckSchedule.pilotCases excludes airPodsOnly while keeping legacy decoding, title, and PauseReason cases")
+    func pilotCasesAndModelCopy() throws {
+        #expect(!CheckSchedule.pilotCases.contains(.airPodsOnly))
+        #expect(CheckSchedule.pilotCases.count == CheckSchedule.allCases.count - 1)
+        let decodedLegacy = try JSONDecoder().decode(CheckSchedule.self, from: Data(#""airPodsOnly""#.utf8))
+        #expect(decodedLegacy == .airPodsOnly)
+
+        #expect(CheckSchedule.continuous.title == "Every 2 seconds (Recommended Plugged In — High Camera CPU)")
+        #expect(!CheckSchedule.continuous.title.contains("Plugged-In Only"))
+
+        #expect(PauseReason.tooCloseConflict.summary == "Paused — TooClose is running")
+        #expect(PauseReason.legacyAirPodsUnavailable.summary == "Paused — AirPods Only is not included in v0.4.0")
+        #expect(PauseReason.cameraCircuitBreakerTripped.summary == "Paused — camera error (click Retry Camera)")
+    }
+
+    @Test("clearBaseline wipes baseline, resets smoothing, sets .uncalibrated, and logs CAL trace")
+    func clearBaselineResetsState() {
+        var machine = calibratedMachine(sensitivity: .normal, holdDuration: .snappy)
+        machine.ingest(vision: makeSample(offset: 10.0, faceScale: 0.50, faceHeight: 0.50), isBurstSample: true)
+        machine.clearBaseline()
+
+        #expect(machine.baseline == nil)
+        #expect(machine.state == .uncalibrated)
+        #expect(machine.decisionTraces.last?.tag == "CAL")
     }
 }

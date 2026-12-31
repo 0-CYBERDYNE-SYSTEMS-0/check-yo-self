@@ -1,15 +1,14 @@
 import AVFoundation
+import CheckYoSelfCore
+import CheckYoSelfRuntime
 import CoreVideo
 import Foundation
 
 enum CaptureFrameDisposition: Sendable {
     /// No usable face yet (e.g., camera still settling); keep waiting during a burst.
     case retry
-    /// Valid reading obtained; in Eco Burst mode, shut down the camera immediately.
-    case finishBurst
-    /// Burst frame spotted posture drift; seamlessly keep the warm session open at `minIntervalSec`
-    /// with zero camera restart or extra LED blink.
-    case promoteToContinuous(minIntervalSec: TimeInterval)
+    /// Valid reading obtained; shut down the camera immediately before emitting the sample.
+    case finishBurst(VisionSample)
 }
 
 /// Ultra-low-power macOS webcam capture controller:
@@ -34,7 +33,7 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var isBurstMode = false
     private var burstDelivered = false
     private var burstTimeoutWorkItem: DispatchWorkItem?
-    private var burstCompletion: ((Bool) -> Void)?
+    private var burstCompletion: (@Sendable (BurstOutcome) -> Void)?
     private var inUseObservation: NSKeyValueObservation?
     private var sessionInterruptedObserver: NSObjectProtocol?
 
@@ -69,23 +68,24 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         }
     }
 
-    /// Starts a brief single-frame burst: wakes camera, skips 2 warm-up frames (~133ms @ 15fps),
-    /// delivers frames until `onPixelBuffer` returns `.finishBurst` / `.promoteToContinuous` (or `timeoutSec` elapses),
-    /// then shuts camera down immediately unless promoted to continuous tracking.
-    func runSingleBurst(timeoutSec: TimeInterval = 1.0, completion: @escaping @Sendable (Bool) -> Void) {
+    /// Starts a brief single-frame burst: wakes the built-in camera, skips 2 warm-up frames,
+    /// delivers frames until `onPixelBuffer` returns `.finishBurst(sample)` (or `timeoutSec` elapses),
+    /// then stops the session and restores Center Stage before invoking `completion`.
+    func runSingleBurst(
+        timeoutSec: TimeInterval = WorkerBudgets.probeWorkerTimeoutSec,
+        completion: @escaping @Sendable (BurstOutcome) -> Void
+    ) {
         queue.async { [weak self] in
             guard let self else {
-                completion(false)
+                completion(.error(.cameraUnavailable))
                 return
             }
             guard self.configureSessionIfNeeded() else {
-                completion(false)
+                completion(.error(.cameraUnavailable))
                 return
             }
             if self.device?.isInUseByAnotherApplication == true {
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    self?.onExternalCameraConflict?()
-                }
+                completion(.error(.cameraInUse))
                 return
             }
 
@@ -96,30 +96,44 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             self.frameCountSinceStart = 0
             self.minFrameIntervalSec = 0.12
 
-            self.startSessionLocked()
-
+            // Schedule the monotonic deadline BEFORE calling startSessionLocked() so slow camera startup
+            // cannot stretch past the worker budget.
+            let deadline = DispatchTime.now() + timeoutSec
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 if self.isBurstMode && !self.burstDelivered {
                     self.burstDelivered = true
                     self.isBurstMode = false
+                    self.burstTimeoutWorkItem = nil
                     self.stopSessionLocked()
                     let cb = self.burstCompletion
                     self.burstCompletion = nil
-                    cb?(false)
+                    cb?(.noFace)
                 }
             }
             self.burstTimeoutWorkItem = timeout
-            self.queue.asyncAfter(deadline: .now() + timeoutSec, execute: timeout)
+            self.queue.asyncAfter(deadline: deadline, execute: timeout)
+
+            self.startSessionLocked()
+            if !self.isRunning && self.isBurstMode && !self.burstDelivered {
+                self.burstDelivered = true
+                self.isBurstMode = false
+                self.burstTimeoutWorkItem?.cancel()
+                self.burstTimeoutWorkItem = nil
+                self.stopSessionLocked()
+                let cb = self.burstCompletion
+                self.burstCompletion = nil
+                cb?(.error(.cameraStartFailed))
+            }
         }
     }
 
     /// Holds camera open with software frame decimation (`minIntervalSec`) for calibration, confirmation,
     /// active alerting (for instant <300ms recovery), or user-selected Continuous mode.
-    /// Calls `onStartupFailure` if the camera device cannot be configured or fails to start.
+    /// Calls `onStartupFailure` with a typed `WorkerErrorCode` if the camera cannot be configured or started.
     func startContinuous(
         minIntervalSec: TimeInterval,
-        onStartupFailure: (@Sendable (String) -> Void)? = nil
+        onStartupFailure: (@Sendable (WorkerErrorCode) -> Void)? = nil
     ) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -130,18 +144,18 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             self.minFrameIntervalSec = max(0.25, minIntervalSec)
 
             guard self.configureSessionIfNeeded() else {
-                onStartupFailure?("camera_unavailable")
+                onStartupFailure?(.cameraUnavailable)
                 return
             }
             if self.device?.isInUseByAnotherApplication == true {
-                onStartupFailure?("camera_in_use")
+                onStartupFailure?(.cameraInUse)
                 return
             }
             if !self.isRunning {
                 self.frameCountSinceStart = 0
                 self.startSessionLocked()
                 if !self.isRunning {
-                    onStartupFailure?("camera_start_failed")
+                    onStartupFailure?(.cameraStartFailed)
                 }
             }
         }
@@ -160,10 +174,11 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             self.burstTimeoutWorkItem?.cancel()
             self.burstTimeoutWorkItem = nil
             self.isBurstMode = false
+            self.burstDelivered = true
             let pending = self.burstCompletion
             self.burstCompletion = nil
             self.stopSessionLocked()
-            pending?(false)
+            pending?(.noFace)
         }
     }
 
@@ -173,6 +188,7 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             burstTimeoutWorkItem?.cancel()
             burstTimeoutWorkItem = nil
             isBurstMode = false
+            burstDelivered = true
             burstCompletion = nil
             stopSessionLocked()
         }
@@ -183,9 +199,10 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private func configureSessionIfNeeded() -> Bool {
         if session != nil { return true }
 
-        let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-            ?? AVCaptureDevice.default(for: .video)
-        guard let camera else { return false }
+        // Restrict discovery strictly to the built-in camera so Continuity Camera is never woken.
+        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified) else {
+            return false
+        }
 
         let captureSession = AVCaptureSession()
         captureSession.beginConfiguration()
@@ -271,11 +288,17 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
 
             camera.activeFormat = chosen
 
-            // Pick a low hardware-advertised frame rate (targeting 8-15 fps) so AE settles quickly inside bursts
-            // without starving the burst timeout or forcing unsupported 1 fps durations.
-            if let bestRange = chosen.videoSupportedFrameRateRanges.min(by: { $0.minFrameRate < $1.minFrameRate }) {
-                let desiredFPS = min(bestRange.maxFrameRate, max(bestRange.minFrameRate, 10.0))
-                let targetDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int32(round(desiredFPS)))))
+            // Pick a clamped hardware-advertised frame duration (targeting 10 fps) so fractional-FPS cameras
+            // (29.97, 14.985, 7.5 fps) never trigger an uncatchable NSInvalidArgumentException / SIGABRT.
+            let specs = chosen.videoSupportedFrameRateRanges.map { range in
+                FrameRateRangeSpec(
+                    minFrameRate: range.minFrameRate,
+                    maxFrameRate: range.maxFrameRate,
+                    minFrameDuration: range.minFrameDuration,
+                    maxFrameDuration: range.maxFrameDuration
+                )
+            }
+            if let targetDuration = FrameDurationSelector.select(from: specs, targetFPS: 10.0) {
                 camera.activeVideoMinFrameDuration = targetDuration
                 camera.activeVideoMaxFrameDuration = targetDuration
             }
@@ -324,10 +347,13 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     }
 
     /// Prevents M4 12MP Center Stage digital zoom from silently distorting face-size distance calibration.
-    /// Only overrides Control Center when Center Stage is actually enabled.
+    /// Persists an atomic breadcrumb before overriding Control Center so a SIGKILL/crash can still recover.
     private func disableCenterStageForCapture() {
         guard !didOverrideCenterStage else { return }
         if AVCaptureDevice.isCenterStageEnabled {
+            CenterStageBreadcrumbStore.default.write(
+                CenterStageBreadcrumb(overrideActive: true, wasEnabled: true)
+            )
             AVCaptureDevice.centerStageControlMode = .app
             AVCaptureDevice.isCenterStageEnabled = false
             didOverrideCenterStage = true
@@ -335,11 +361,27 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     }
 
     /// Always returns Center Stage toggle ownership (and prior enabled state) to macOS Control Center when idle.
+    /// Never writes `isCenterStageEnabled` while `centerStageControlMode == .user`.
     private func restoreCenterStageControl() {
         guard didOverrideCenterStage else { return }
-        AVCaptureDevice.isCenterStageEnabled = true
-        AVCaptureDevice.centerStageControlMode = .user
+        if AVCaptureDevice.centerStageControlMode != .user {
+            AVCaptureDevice.isCenterStageEnabled = true
+            AVCaptureDevice.centerStageControlMode = .user
+        }
         didOverrideCenterStage = false
+        CenterStageBreadcrumbStore.default.clear()
+    }
+
+    /// Crash-safe recovery entry point invoked by the short-lived `--restore-center-stage` worker on startup.
+    static func restoreCenterStageFromBreadcrumbIfNeeded() {
+        let store = CenterStageBreadcrumbStore.default
+        if let crumb = store.read(), crumb.overrideActive {
+            if AVCaptureDevice.centerStageControlMode != .user {
+                AVCaptureDevice.isCenterStageEnabled = crumb.wasEnabled
+                AVCaptureDevice.centerStageControlMode = .user
+            }
+        }
+        store.clear()
     }
 
     // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
@@ -371,7 +413,7 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             switch disposition {
             case .retry:
                 break
-            case .finishBurst:
+            case .finishBurst(let sample):
                 burstDelivered = true
                 isBurstMode = false
                 burstTimeoutWorkItem?.cancel()
@@ -379,16 +421,7 @@ final class CaptureController: NSObject, AVCaptureVideoDataOutputSampleBufferDel
                 stopSessionLocked()
                 let cb = burstCompletion
                 burstCompletion = nil
-                cb?(true)
-            case .promoteToContinuous(let interval):
-                burstDelivered = true
-                isBurstMode = false
-                burstTimeoutWorkItem?.cancel()
-                burstTimeoutWorkItem = nil
-                minFrameIntervalSec = max(0.25, interval)
-                let cb = burstCompletion
-                burstCompletion = nil
-                cb?(true)
+                cb?(.sample(sample))
             }
         }
     }

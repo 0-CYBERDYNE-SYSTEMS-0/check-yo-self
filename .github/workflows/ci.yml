@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Shell syntax check
+        run: bash -n scripts/*.sh
+
+      - name: Run unit & runtime tests
+        run: |
+          set -o pipefail
+          ./scripts/test.sh 2>&1 | tee test-output.log
+          grep -q 'Suite "PostureStateMachine v2" passed' test-output.log
+          grep -q 'Suite "FrameDurationSelector' test-output.log
+          rm -f test-output.log
+
+      - name: Bundle arm64 app (ad-hoc on CI)
+        run: ./scripts/bundle.sh --allow-adhoc
+
+      - name: Verify release bundle & hygiene
+        run: ./scripts/verify-release.sh --ci --allow-adhoc

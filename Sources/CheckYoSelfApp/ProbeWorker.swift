@@ -1,8 +1,9 @@
 import Darwin
 import Foundation
 import CheckYoSelfCore
+import CheckYoSelfRuntime
 
-/// Atomic once-only exit coordinator so completion, SIGTERM, SIGINT, and stdin EOF
+/// Atomic once-only exit coordinator so completion, SIGTERM, SIGINT, SIGPIPE, and stdin EOF
 /// never race each other into `stopImmediatelyOnExit()` / `fflush` / `exit`.
 private final class WorkerExitCoordinator: @unchecked Sendable {
     private let lock = NSLock()
@@ -25,24 +26,39 @@ private final class WorkerExitCoordinator: @unchecked Sendable {
         lock.unlock()
 
         if stopCapture {
-            // Hard 400ms fallback in case CoreMediaIO/cameracaptured wedges stopRunning() during shutdown.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.40) {
+            // Harmonized hard fallback (1.0s < host 1.5s SIGKILL) in case CoreMediaIO wedges stopRunning().
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + WorkerBudgets.workerHardExitSec) {
                 Darwin._exit(code)
             }
             capture.stopImmediatelyOnExit()
         }
-        fflush(stdout)
+        _ = fflush(stdout)
         Darwin.exit(code)
     }
 }
 
-/// Headless, ephemeral camera + Vision worker invoked via `check-yo-self --probe` (one-shot)
-/// or `check-yo-self --stream --interval <sec>`.
+/// Headless, ephemeral camera + Vision worker invoked via `check-yo-self --probe` (one-shot),
+/// `check-yo-self --stream --interval <sec>`, or `check-yo-self --restore-center-stage`.
 /// Never initializes AppKit/WindowServer; on exit the macOS kernel immediately reclaims
-/// 100% of AVFoundation/CMIO/IOSurface/SceneKit/Vision RAM (~200 MB) and drops `cameracaptured` to 0% CPU.
+/// AVFoundation/CMIO/IOSurface/Vision memory.
 enum ProbeWorker {
-    static func runSingleProbe(timeoutSec: TimeInterval = 1.4) -> Never {
+    static func runRestoreCenterStage() -> Never {
+        signal(SIGPIPE, SIG_IGN)
+        CaptureController.restoreCenterStageFromBreadcrumbIfNeeded()
+        Darwin.exit(0)
+    }
+
+    static func runSingleProbe(
+        timeoutSec: TimeInterval = WorkerBudgets.probeWorkerTimeoutSec,
+        requireParentAuth: Bool = true
+    ) -> Never {
+        signal(SIGPIPE, SIG_IGN)
         setvbuf(stdout, nil, _IOLBF, 0)
+
+        if requireParentAuth {
+            enforceParentAuthOrExit()
+        }
+
         let capture = CaptureController()
         let vision = VisionPostureEngine()
         let exitCoord = WorkerExitCoordinator(capture: capture)
@@ -52,25 +68,32 @@ enum ProbeWorker {
         }
 
         capture.onExternalCameraConflict = {
-            emit(.error("camera_in_use"))
-            exitCoord.exitOnce(code: 0, stopCapture: true)
+            capture.stopImmediatelyOnExit()
+            _ = emit(.error(.cameraInUse))
+            exitCoord.exitOnce(code: 0, stopCapture: false)
         }
 
+        // Buffer sample via `.finishBurst(sample)` — `CaptureController` calls `stopSessionLocked()`
+        // FIRST and delivers `.sample(sample)` in completion, guaranteeing emit-after-stop!
         capture.onPixelBuffer = { pixelBuffer, _ in
             guard let sample = vision.analyze(pixelBuffer: pixelBuffer, lidAngleDeg: nil) else {
                 return .retry
             }
-            emit(.sample(sample))
-            return .finishBurst
+            return .finishBurst(sample)
         }
 
-        // Note: `runSingleBurst` completion executes on `com.checkyoself.capture` AFTER `stopSessionLocked()`
-        // has already stopped the session and restored Center Stage, so pass `stopCapture: false`.
-        capture.runSingleBurst(timeoutSec: timeoutSec) { foundFace in
-            if !foundFace {
-                emit(.noFace)
+        capture.runSingleBurst(timeoutSec: timeoutSec) { outcome in
+            switch outcome {
+            case .sample(let sample):
+                _ = emit(.sample(sample))
+                exitCoord.exitOnce(code: 0, stopCapture: false)
+            case .noFace:
+                _ = emit(.noFace)
+                exitCoord.exitOnce(code: 0, stopCapture: false)
+            case .error(let code):
+                _ = emit(.error(code))
+                exitCoord.exitOnce(code: code == .cameraInUse ? 0 : 1, stopCapture: false)
             }
-            exitCoord.exitOnce(code: 0, stopCapture: false)
         }
 
         withExtendedLifetime(sources) {
@@ -78,8 +101,17 @@ enum ProbeWorker {
         }
     }
 
-    static func runStream(intervalSec: TimeInterval) -> Never {
+    static func runStream(
+        intervalSec: TimeInterval,
+        requireParentAuth: Bool = true
+    ) -> Never {
+        signal(SIGPIPE, SIG_IGN)
         setvbuf(stdout, nil, _IOLBF, 0)
+
+        if requireParentAuth {
+            enforceParentAuthOrExit()
+        }
+
         let capture = CaptureController()
         let vision = VisionPostureEngine()
         let exitCoord = WorkerExitCoordinator(capture: capture)
@@ -89,23 +121,29 @@ enum ProbeWorker {
         }
 
         capture.onExternalCameraConflict = {
-            emit(.error("camera_in_use"))
-            exitCoord.exitOnce(code: 0, stopCapture: true)
+            capture.stopImmediatelyOnExit()
+            _ = emit(.error(.cameraInUse))
+            exitCoord.exitOnce(code: 0, stopCapture: false)
         }
 
         capture.onPixelBuffer = { pixelBuffer, _ in
+            let event: ProbeWireEvent
             if let sample = vision.analyze(pixelBuffer: pixelBuffer, lidAngleDeg: nil) {
-                emit(.sample(sample))
+                event = .sample(sample)
             } else {
-                emit(.noFace)
+                event = .noFace
+            }
+            if !emit(event) {
+                exitCoord.exitOnce(code: 0, stopCapture: true)
             }
             return .retry
         }
 
-        capture.startContinuous(minIntervalSec: max(0.30, intervalSec)) { reason in
-            emit(.error(reason))
+        let clamped = min(WorkerBudgets.maxStreamIntervalSec, max(WorkerBudgets.minStreamIntervalSec, intervalSec))
+        capture.startContinuous(minIntervalSec: clamped) { code in
+            _ = emit(.error(code))
             // Callback runs on `com.checkyoself.capture` when camera did not start, so skip `queue.sync`.
-            exitCoord.exitOnce(code: 1, stopCapture: false)
+            exitCoord.exitOnce(code: code == .cameraInUse ? 0 : 1, stopCapture: false)
         }
 
         withExtendedLifetime(sources) {
@@ -113,13 +151,29 @@ enum ProbeWorker {
         }
     }
 
-    private static func emit(_ event: ProbeWireEvent) {
-        if let data = try? JSONEncoder().encode(event),
-           var line = String(data: data, encoding: .utf8) {
-            line.append("\n")
-            fputs(line, stdout)
-            fflush(stdout)
+    private static func enforceParentAuthOrExit() {
+        switch WorkerParentAuth.verify() {
+        case .success:
+            return
+        case .failure(let reason):
+            let msg = "Unauthorized worker invocation (\(reason.rawValue))\n"
+            fputs(msg, stderr)
+            _ = fflush(stderr)
+            Darwin.exit(77)
         }
+    }
+
+    @discardableResult
+    private static func emit(_ event: ProbeWireEvent) -> Bool {
+        guard let data = try? JSONEncoder().encode(event),
+              var line = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        line.append("\n")
+        if fputs(line, stdout) == EOF || fflush(stdout) == EOF {
+            return false
+        }
+        return true
     }
 
     /// Watches SIGTERM, SIGINT, and stdin EOF (when parent closes pipe or terminates)
@@ -127,6 +181,7 @@ enum ProbeWorker {
     private static func installExitWatchers(onExit: @escaping @Sendable () -> Void) -> [any DispatchSourceProtocol] {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
+        signal(SIGPIPE, SIG_IGN)
 
         let q = DispatchQueue(label: "com.checkyoself.worker.signals", qos: .utility)
         var retainers: [any DispatchSourceProtocol] = []

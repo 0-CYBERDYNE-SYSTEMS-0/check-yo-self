@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "CheckYoSelfCore", targets: ["CheckYoSelfCore"]),
+        .library(name: "CheckYoSelfRuntime", targets: ["CheckYoSelfRuntime"]),
         .executable(name: "check-yo-self", targets: ["CheckYoSelfApp"])
     ],
     targets: [
@@ -15,18 +16,28 @@ let package = Package(
             name: "CheckYoSelfCore",
             path: "Sources/CheckYoSelfCore"
         ),
+        .target(
+            name: "CheckYoSelfRuntime",
+            dependencies: ["CheckYoSelfCore"],
+            path: "Sources/CheckYoSelfRuntime",
+            linkerSettings: [
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("Security")
+            ]
+        ),
         .executableTarget(
             name: "CheckYoSelfApp",
-            dependencies: ["CheckYoSelfCore"],
+            dependencies: ["CheckYoSelfCore", "CheckYoSelfRuntime"],
             path: "Sources/CheckYoSelfApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreMediaIO"),
-                .linkedFramework("CoreMotion"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("QuartzCore"),
+                .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
@@ -34,6 +45,11 @@ let package = Package(
             name: "CheckYoSelfCoreTests",
             dependencies: ["CheckYoSelfCore"],
             path: "Tests/CheckYoSelfCoreTests"
+        ),
+        .testTarget(
+            name: "CheckYoSelfRuntimeTests",
+            dependencies: ["CheckYoSelfCore", "CheckYoSelfRuntime"],
+            path: "Tests/CheckYoSelfRuntimeTests"
         )
     ]
 )

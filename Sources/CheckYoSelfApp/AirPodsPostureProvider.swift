@@ -1,3 +1,4 @@
+#if ENABLE_AIRPODS
 import CoreMotion
 import Foundation
 import CheckYoSelfCore
@@ -100,3 +101,4 @@ final class AirPodsPostureProvider: NSObject, CMHeadphoneMotionManagerDelegate, 
         setConnected(false)
     }
 }
+#endif

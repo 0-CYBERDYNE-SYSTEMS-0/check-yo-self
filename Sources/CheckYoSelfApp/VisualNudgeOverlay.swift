@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import CheckYoSelfCore
+import CheckYoSelfRuntime
 
 extension AlertRGB {
     var nsColor: NSColor {
@@ -14,6 +15,11 @@ extension AlertRGB {
 /// the full-screen Retina `IOSurface` immediately.
 @MainActor
 final class VisualNudgeOverlay {
+    private enum ActiveContent {
+        case alert(style: AlertStyle, appearance: AlertAppearance, issue: PostureIssue, severity: Double)
+        case pill(message: String, appearance: AlertAppearance)
+    }
+
     private var window: NSWindow?
     private var effectCanvas: AlertEffectCanvasView?
     private var blurView: NSVisualEffectView?
@@ -21,7 +27,11 @@ final class VisualNudgeOverlay {
     private var pillDot: NSView?
     private var pillContainer: NSVisualEffectView?
     private var hideGeneration: UInt64 = 0
-    private var screenObserver: NSObjectProtocol?
+    private var pinnedScreen: NSScreen?
+    private var activeContent: ActiveContent?
+
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
 
     private(set) var isWindowOrderedIn: Bool = false
 
@@ -32,8 +42,26 @@ final class VisualNudgeOverlay {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.repositionToActiveScreen()
+                self?.handleScreenParametersChanged()
             }
+        }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAccessibilityOptionsChanged()
+            }
+        }
+    }
+
+    deinit {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
         }
     }
 
@@ -48,84 +76,73 @@ final class VisualNudgeOverlay {
             hideImmediately()
             return
         }
+        pinScreenIfNeeded()
         ensureWindow()
         guard let window else { return }
 
         hideGeneration &+= 1
-        repositionToActiveScreen()
+        activeContent = .alert(style: style, appearance: appearance, issue: issue, severity: severity)
+        repositionToPinnedScreen()
+        applyAlertVisuals(style: style, appearance: appearance, issue: issue, severity: severity, in: window)
 
-        let accent = appearance.resolvedRGB.nsColor
-        let userStrength = CGFloat(appearance.intensity)
-        let severityScale = CGFloat(0.55 + 0.45 * max(0.0, min(1.0, severity)))
-        let effectiveIntensity = min(1.0, max(0.18, userStrength * severityScale))
-
-        pillLabel?.stringValue = issue.headline
-        pillDot?.layer?.backgroundColor = accent.cgColor
-        pillContainer?.layer?.borderColor = accent.withAlphaComponent(0.72).cgColor
-        pillContainer?.isHidden = false
-        layoutSubviews(in: window.contentView?.bounds ?? .zero)
-
-        let shouldBlur = (style == .progressiveBlur)
-        blurView?.isHidden = !shouldBlur
-        blurView?.alphaValue = shouldBlur ? min(0.84, 0.30 + 0.54 * effectiveIntensity) : 0.0
-
-        effectCanvas?.isHidden = false
-        effectCanvas?.configure(
-            style: style,
-            color: accent,
-            intensity: effectiveIntensity
-        )
-
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !isWindowOrderedIn {
-            window.alphaValue = 0.0
+            window.alphaValue = reduceMotion ? 1.0 : 0.0
             window.orderFrontRegardless()
             isWindowOrderedIn = true
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.32
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            window.animator().alphaValue = 1.0
+        if reduceMotion {
+            window.alphaValue = 1.0
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.32
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().alphaValue = 1.0
+            }
         }
     }
 
     /// Shows a tiny, unobtrusive top-center status toast during 2-second calibration (no edge glow or blur).
     func showCalibrationPill(message: String, appearance: AlertAppearance = AlertAppearance()) {
+        pinScreenIfNeeded()
         ensureWindow()
         guard let window else { return }
 
         hideGeneration &+= 1
-        repositionToActiveScreen()
+        activeContent = .pill(message: message, appearance: appearance)
+        repositionToPinnedScreen()
+        applyPillVisuals(message: message, appearance: appearance, in: window)
 
-        let accent = appearance.resolvedRGB.nsColor
-        effectCanvas?.stopBreathing()
-        effectCanvas?.isHidden = true
-        blurView?.isHidden = true
-        pillContainer?.isHidden = false
-        pillDot?.layer?.backgroundColor = accent.cgColor
-        pillContainer?.layer?.borderColor = accent.withAlphaComponent(0.60).cgColor
-        pillLabel?.stringValue = message
-        layoutSubviews(in: window.contentView?.bounds ?? .zero)
-
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !isWindowOrderedIn {
-            window.alphaValue = 0.0
+            window.alphaValue = reduceMotion ? 1.0 : 0.0
             window.orderFrontRegardless()
             isWindowOrderedIn = true
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            window.animator().alphaValue = 1.0
+        if reduceMotion {
+            window.alphaValue = 1.0
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                window.animator().alphaValue = 1.0
+            }
         }
     }
 
-    /// Smoothly clears the alert in <220ms, then closes & releases the full-screen NSWindow
-    /// so WindowServer drops to 0% GPU compositing AND macOS reclaims the Retina IOSurface immediately.
+    /// Smoothly clears the alert in <220ms (or immediately with Reduce Motion), then closes & releases
+    /// the full-screen NSWindow so WindowServer drops to 0% GPU compositing AND macOS reclaims the Retina IOSurface.
     func hide() {
         guard isWindowOrderedIn, let window else { return }
         hideGeneration &+= 1
-        let gen = hideGeneration
 
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            destroyWindow()
+            return
+        }
+
+        let gen = hideGeneration
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -157,14 +174,126 @@ final class VisualNudgeOverlay {
         pillLabel = nil
         pillDot = nil
         pillContainer = nil
+        pinnedScreen = nil
+        activeContent = nil
         isWindowOrderedIn = false
     }
 
-    // MARK: - Window Construction
+    // MARK: - Accessibility & Visual Application
+
+    private func handleAccessibilityOptionsChanged() {
+        guard isWindowOrderedIn, let window, let activeContent else { return }
+        switch activeContent {
+        case .alert(let style, let appearance, let issue, let severity):
+            applyAlertVisuals(style: style, appearance: appearance, issue: issue, severity: severity, in: window)
+        case .pill(let message, let appearance):
+            applyPillVisuals(message: message, appearance: appearance, in: window)
+        }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.alphaValue = 1.0
+        }
+    }
+
+    private func applyAlertVisuals(
+        style: AlertStyle,
+        appearance: AlertAppearance,
+        issue: PostureIssue,
+        severity: Double,
+        in window: NSWindow
+    ) {
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let resolvedRGB = appearance.resolvedRGB
+        let accent = resolvedRGB.nsColor
+        let userStrength = CGFloat(appearance.intensity)
+        let severityScale = CGFloat(0.55 + 0.45 * max(0.0, min(1.0, severity)))
+        let effectiveIntensity = min(1.0, max(0.18, userStrength * severityScale))
+
+        pillLabel?.stringValue = issue.headline
+        pillDot?.layer?.backgroundColor = accent.cgColor
+        applyPillSurface(accent: accent, borderAlpha: 0.72, reduceTransparency: reduceTransparency)
+        pillContainer?.isHidden = false
+        layoutSubviews(in: window.contentView?.bounds ?? .zero)
+
+        let shouldBlur = (style == .progressiveBlur)
+        applyBlurSurface(accent: accent, shouldShow: shouldBlur, intensity: effectiveIntensity, reduceTransparency: reduceTransparency)
+
+        effectCanvas?.isHidden = false
+        effectCanvas?.configure(
+            style: style,
+            color: accent,
+            hex: resolvedRGB.hexString,
+            intensity: effectiveIntensity,
+            reduceTransparency: reduceTransparency,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    private func applyPillVisuals(
+        message: String,
+        appearance: AlertAppearance,
+        in window: NSWindow
+    ) {
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let accent = appearance.resolvedRGB.nsColor
+
+        effectCanvas?.stopBreathing()
+        effectCanvas?.isHidden = true
+        blurView?.isHidden = true
+        blurView?.alphaValue = 0.0
+        pillContainer?.isHidden = false
+        pillDot?.layer?.backgroundColor = accent.cgColor
+        applyPillSurface(accent: accent, borderAlpha: 0.60, reduceTransparency: reduceTransparency)
+        pillLabel?.stringValue = message
+        layoutSubviews(in: window.contentView?.bounds ?? .zero)
+    }
+
+    private func applyPillSurface(accent: NSColor, borderAlpha: CGFloat, reduceTransparency: Bool) {
+        guard let pillContainer else { return }
+        pillContainer.wantsLayer = true
+        pillContainer.layer?.cornerRadius = 18
+        pillContainer.layer?.masksToBounds = true
+        if reduceTransparency {
+            pillContainer.state = .inactive
+            pillContainer.material = .windowBackground
+            pillContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            pillContainer.layer?.borderWidth = 1.6
+            pillContainer.layer?.borderColor = accent.cgColor
+        } else {
+            pillContainer.state = .active
+            pillContainer.material = .hudWindow
+            pillContainer.layer?.backgroundColor = nil
+            pillContainer.layer?.borderWidth = 1.2
+            pillContainer.layer?.borderColor = accent.withAlphaComponent(borderAlpha).cgColor
+        }
+    }
+
+    private func applyBlurSurface(accent: NSColor, shouldShow: Bool, intensity: CGFloat, reduceTransparency: Bool) {
+        guard let blurView else { return }
+        blurView.isHidden = !shouldShow
+        blurView.wantsLayer = true
+        if reduceTransparency {
+            blurView.state = .inactive
+            blurView.material = .windowBackground
+            blurView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            blurView.layer?.borderWidth = shouldShow ? 6.0 : 0.0
+            blurView.layer?.borderColor = accent.cgColor
+            blurView.alphaValue = shouldShow ? 1.0 : 0.0
+        } else {
+            blurView.state = .active
+            blurView.material = .hudWindow
+            blurView.layer?.backgroundColor = nil
+            blurView.layer?.borderWidth = 0.0
+            blurView.layer?.borderColor = nil
+            blurView.alphaValue = shouldShow ? min(0.84, 0.30 + 0.54 * intensity) : 0.0
+        }
+    }
+
+    // MARK: - Window Construction & Single-Display Pinning
 
     private func ensureWindow() {
         if window != nil { return }
-        let frame = targetScreenFrame()
+        let frame = pinnedScreenFrame()
 
         let win = NSWindow(
             contentRect: frame,
@@ -188,6 +317,7 @@ final class VisualNudgeOverlay {
         blur.blendingMode = .behindWindow
         blur.material = .hudWindow
         blur.state = .active
+        blur.wantsLayer = true
         blur.isHidden = true
         root.addSubview(blur)
 
@@ -227,17 +357,66 @@ final class VisualNudgeOverlay {
         self.pillLabel = label
     }
 
-    private func targetScreenFrame() -> NSRect {
+    private func resolveMouseScreen() -> NSScreen? {
         let mouseLocation = NSEvent.mouseLocation
-        if let active = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) }) {
-            return active.frame
-        }
-        return NSScreen.main?.frame ?? NSScreen.screens.first?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
     }
 
-    private func repositionToActiveScreen() {
+    private func screenNumber(for screen: NSScreen) -> CGDirectDisplayID? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+
+    private func matchingCurrentScreen(for screen: NSScreen) -> NSScreen? {
+        if let exact = NSScreen.screens.first(where: { $0 === screen }) {
+            return exact
+        }
+        if let targetID = screenNumber(for: screen) {
+            return NSScreen.screens.first(where: { screenNumber(for: $0) == targetID })
+        }
+        return nil
+    }
+
+    private func pinScreenIfNeeded() {
+        if let pinnedScreen, let refreshed = matchingCurrentScreen(for: pinnedScreen) {
+            self.pinnedScreen = refreshed
+            return
+        }
+        self.pinnedScreen = resolveMouseScreen()
+    }
+
+    private func pinnedScreenFrame() -> NSRect {
+        if let pinnedScreen, let refreshed = matchingCurrentScreen(for: pinnedScreen) {
+            self.pinnedScreen = refreshed
+            return refreshed.frame
+        }
+        let resolved = resolveMouseScreen()
+        self.pinnedScreen = resolved
+        return resolved?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func handleScreenParametersChanged() {
+        guard window != nil else { return }
+        if let pinnedScreen, let refreshed = matchingCurrentScreen(for: pinnedScreen) {
+            self.pinnedScreen = refreshed
+        } else {
+            self.pinnedScreen = resolveMouseScreen()
+        }
+        repositionToPinnedScreen()
+        if let activeContent, let window {
+            switch activeContent {
+            case .alert(let style, let appearance, let issue, let severity):
+                applyAlertVisuals(style: style, appearance: appearance, issue: issue, severity: severity, in: window)
+            case .pill(let message, let appearance):
+                applyPillVisuals(message: message, appearance: appearance, in: window)
+            }
+        }
+    }
+
+    private func repositionToPinnedScreen() {
         guard let window else { return }
-        let frame = targetScreenFrame()
+        let frame = pinnedScreenFrame()
         if window.frame != frame {
             window.setFrame(frame, display: false)
         }
@@ -270,7 +449,15 @@ private final class AlertEffectCanvasView: NSView {
     private var style: AlertStyle = .edgeVignette
     private var accentColor: NSColor = .systemOrange
     private var intensity: CGFloat = 0.72
+    private var reduceTransparency: Bool = false
     private var isBreathing: Bool = false
+
+    // Dirty-checked redraw cache (REL-018)
+    private var lastDrawnStyle: AlertStyle?
+    private var lastDrawnHex: String?
+    private var lastDrawnIntensity: CGFloat = -1
+    private var lastDrawnReduceTransparency: Bool?
+    private var lastBoundsSize: CGSize = .zero
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -283,17 +470,43 @@ private final class AlertEffectCanvasView: NSView {
 
     override var isOpaque: Bool { false }
 
-    func configure(style: AlertStyle, color: NSColor, intensity: CGFloat) {
+    func configure(
+        style: AlertStyle,
+        color: NSColor,
+        hex: String,
+        intensity: CGFloat,
+        reduceTransparency: Bool,
+        reduceMotion: Bool
+    ) {
+        let shouldRedraw = (lastDrawnStyle != style)
+            || (lastDrawnHex != hex)
+            || (abs(lastDrawnIntensity - intensity) >= 0.01)
+            || (lastDrawnReduceTransparency != reduceTransparency)
+            || (lastBoundsSize != bounds.size)
+
         self.style = style
         self.accentColor = color
         self.intensity = intensity
-        needsDisplay = true
+        self.reduceTransparency = reduceTransparency
 
-        switch style {
-        case .neonFrame, .topBeam, .cornerBeacons:
-            startBreathingIfNeeded()
-        case .edgeVignette, .progressiveBlur, .cinemaDim, .menuBarOnly:
+        if shouldRedraw {
+            lastDrawnStyle = style
+            lastDrawnHex = hex
+            lastDrawnIntensity = intensity
+            lastDrawnReduceTransparency = reduceTransparency
+            lastBoundsSize = bounds.size
+            needsDisplay = true
+        }
+
+        if reduceMotion {
             stopBreathing()
+        } else {
+            switch style {
+            case .neonFrame, .topBeam, .cornerBeacons:
+                startBreathingIfNeeded()
+            case .edgeVignette, .progressiveBlur, .cinemaDim, .menuBarOnly:
+                stopBreathing()
+            }
         }
     }
 
@@ -318,6 +531,7 @@ private final class AlertEffectCanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        lastBoundsSize = bounds.size
         ctx.clear(bounds)
 
         switch style {
@@ -362,7 +576,6 @@ private final class AlertEffectCanvasView: NSView {
         let insetRect = bounds.insetBy(dx: 7, dy: 7)
         let path = CGPath(roundedRect: insetRect, cornerWidth: 16, cornerHeight: 16, transform: nil)
 
-        // Outer ambient bloom passes
         for (lineW, alpha) in [(26.0, 0.14), (16.0, 0.24), (9.0, 0.48)] as [(CGFloat, CGFloat)] {
             ctx.addPath(path)
             ctx.setStrokeColor(accentColor.withAlphaComponent(intensity * alpha).cgColor)
@@ -370,7 +583,6 @@ private final class AlertEffectCanvasView: NSView {
             ctx.strokePath()
         }
 
-        // Crisp luminous core
         ctx.addPath(path)
         ctx.setStrokeColor(accentColor.blended(withFraction: 0.35, of: .white)?.withAlphaComponent(intensity * 0.95).cgColor ?? accentColor.cgColor)
         ctx.setLineWidth(3.2)
@@ -393,7 +605,6 @@ private final class AlertEffectCanvasView: NSView {
             options: []
         )
 
-        // Bright thin horizon light bar along the very top bezel
         let barRect = CGRect(x: 0, y: bounds.maxY - 5, width: bounds.width, height: 5)
         ctx.setFillColor(accentColor.blended(withFraction: 0.4, of: .white)?.withAlphaComponent(intensity * 0.95).cgColor ?? accentColor.cgColor)
         ctx.fill(barRect)
@@ -431,7 +642,6 @@ private final class AlertEffectCanvasView: NSView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // Glow bloom passes
         for (lineW, alpha) in [(22.0, 0.16), (12.0, 0.34)] as [(CGFloat, CGFloat)] {
             ctx.addPath(path)
             ctx.setStrokeColor(accentColor.withAlphaComponent(intensity * alpha).cgColor)
@@ -439,15 +649,22 @@ private final class AlertEffectCanvasView: NSView {
             ctx.strokePath()
         }
 
-        // Sharp core bracket
         ctx.addPath(path)
         ctx.setStrokeColor(accentColor.blended(withFraction: 0.35, of: .white)?.withAlphaComponent(intensity * 0.96).cgColor ?? accentColor.cgColor)
         ctx.setLineWidth(4.5)
         ctx.strokePath()
     }
 
-    // 5. Subtle accent wash layered over NSVisualEffectView blur
+    // 5. Accent rim layered over progressiveBlur backdrop (solid opaque rim under Reduce Transparency)
     private func drawSubtleColorTint(in ctx: CGContext) {
+        if reduceTransparency {
+            let rim = bounds.insetBy(dx: 4, dy: 4)
+            ctx.setStrokeColor(accentColor.cgColor)
+            ctx.setLineWidth(8)
+            ctx.stroke(rim)
+            return
+        }
+
         ctx.setFillColor(accentColor.withAlphaComponent(intensity * 0.14).cgColor)
         ctx.fill(bounds)
 
@@ -470,7 +687,6 @@ private final class AlertEffectCanvasView: NSView {
         guard let darkGrad = CGGradient(colorsSpace: cs, colors: [c0, c1, c2] as CFArray, locations: [0.0, 0.60, 1.0]) else { return }
         ctx.drawRadialGradient(darkGrad, startCenter: center, startRadius: innerRadius, endCenter: center, endRadius: maxRadius, options: [.drawsAfterEndLocation])
 
-        // Colored outer cinema rim
         let rim = bounds.insetBy(dx: 4, dy: 4)
         ctx.setStrokeColor(accentColor.withAlphaComponent(intensity * 0.72).cgColor)
         ctx.setLineWidth(8)

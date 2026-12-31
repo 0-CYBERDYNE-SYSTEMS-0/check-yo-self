@@ -45,6 +45,7 @@ final class VisionPostureEngine: @unchecked Sendable {
 
             // Geometric mean of aspect-corrected width & height is steadier against slight head pitch/roll.
             let faceScale = sqrt((Double(box.width) * aspectRatio) * Double(box.height))
+            let hasValidPose = (primaryFace.pitch != nil && primaryFace.yaw != nil && primaryFace.roll != nil)
             let pitchRad = primaryFace.pitch?.doubleValue ?? 0.0
             let yawRad = primaryFace.yaw?.doubleValue ?? 0.0
             let rollRad = primaryFace.roll?.doubleValue ?? 0.0
@@ -60,7 +61,8 @@ final class VisionPostureEngine: @unchecked Sendable {
                 yawRad: yawRad,
                 rollRad: rollRad,
                 lidAngleDeg: lidAngleDeg,
-                inferenceMs: elapsedMs
+                inferenceMs: elapsedMs,
+                hasValidPose: hasValidPose
             )
         }
     }
