@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement, hardware integration, or ergonomic workflow for Check Yo Self
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check Yo Self is intentionally **100% local, Apple Silicon native (Swift 6), zero-network, and direct-download**.
+        For open-ended questions or hardware reports, you can also start a thread in [GitHub Discussions](https://github.com/0-CYBERDYNE-SYSTEMS-0/check-yo-self/discussions).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      placeholder: "Describe the ergonomic or workflow gap you ran into."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      placeholder: "How should Check Yo Self behave? Include any macOS privacy, battery, or accessibility trade-offs."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      placeholder: "Any workarounds or existing settings you tried."

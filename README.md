@@ -2,7 +2,24 @@
 
 A lightweight, 100% local macOS menu-bar utility for Apple Silicon that notices when you lean too close to the screen or duck/slouch while working.
 
-> **Direct Download (`v0.4.0`):** Distributed directly via GitHub Releases (`.dmg`, `.zip`, one-line installer, or build from source) for Apple Silicon MacBooks running `macOS 15+`. Not distributed on the Mac App Store (App Sandbox is incompatible with the MacBook hinge-angle HID sensor and self-exec worker model).
+**[Download & Interactive Simulator](https://0-cyberdyne-systems-0.github.io/check-yo-self/)** · **[Latest Release (`v0.4.0`)](https://github.com/0-CYBERDYNE-SYSTEMS-0/check-yo-self/releases/latest)** · **[Privacy Policy](PRIVACY.md)** · **[Security Policy](SECURITY.md)**
+
+<p align="center">
+  <img src="docs/assets/posture-loop.gif" alt="Check Yo Self posture cycle: upright baseline, lean-in hold, click-through peripheral alert, instant clear, and camera-free decision traces logs" width="840">
+</p>
+
+> **Direct Download (`v0.4.0`):** Distributed directly via GitHub Releases (`.dmg`, `.zip`, one-line installer, Homebrew Cask tap, or build from source) for Apple Silicon MacBooks running `macOS 15+`. Not distributed on the Mac App Store (App Sandbox is incompatible with the MacBook hinge-angle HID sensor and self-exec worker model).
+
+## Visual Tour
+
+| Live Posture Meter Studio (`Tune` + Camera-Free `Logs`) | Native Menu-Bar Control (`Smart Pulse`) |
+|---|---|
+| ![Live Posture Meter Studio](docs/assets/live-meter-studio.png) | ![Menu-Bar Control Menu](docs/assets/menubar-control.png) |
+
+<p align="center">
+  <img src="docs/assets/peripheral-alert.png" alt="Breathing Neon Frame peripheral posture alert framing a macOS coding desktop without blocking clicks" width="840"><br>
+  <em>Click-through peripheral alert (<code>Breathing Neon Frame</code> in Warm Amber) — clears immediately when you sit back tall.</em>
+</p>
 
 ## Prerequisites
 
@@ -26,7 +43,7 @@ A lightweight, 100% local macOS menu-bar utility for Apple Silicon that notices 
    ```
    *(Alternatively, try opening the app once, then approve it under **System Settings → Privacy & Security → Open Anyway**.)*
 
-> **Note on updates & Camera permission:** Because pre-built GitHub binaries are ad-hoc signed, macOS may ask you to re-grant Camera access after upgrading to a newer downloaded version. If you want Camera permission and Launch at Login to persist seamlessly across rebuilds, use **Option 3 (Build from Source)** with `./scripts/setup-signing.sh`.
+> **Note on updates & Camera permission:** Because pre-built GitHub binaries are ad-hoc signed, macOS may ask you to re-grant Camera access after upgrading to a newer downloaded version. If you want Camera permission and Launch at Login to persist seamlessly across rebuilds, use **Option 4 (Build from Source)** with `./scripts/setup-signing.sh`.
 
 ### Option 2 — One-Line Direct Installer (Verifies SHA-256 & Signature)
 
@@ -42,7 +59,17 @@ You can also pass a local `.dmg` or `.zip` directly:
 ./scripts/install-direct.sh ~/Downloads/check-yo-self-0.4.0-arm64.dmg
 ```
 
-### Option 3 — Build from Source (Persistent Local Signing)
+### Option 3 — Homebrew Cask
+
+Install `v0.4.0` from the personal Homebrew tap (Apple Silicon, `macOS 15+`):
+
+```bash
+brew install --cask --no-quarantine 0-cyberdyne-systems-0/tap/check-yo-self
+```
+
+*(Omitting `--no-quarantine` works too — just run `xattr -cr /Applications/check-yo-self.app` or approve under **System Settings → Privacy & Security → Open Anyway** once.)*
+
+### Option 4 — Build from Source (Persistent Local Signing)
 
 ```bash
 # One-time: create and trust a local code-signing identity so Camera TCC survives rebuilds
@@ -112,6 +139,14 @@ bash -n scripts/*.sh
 # (Add --ci --allow-adhoc when validating an ad-hoc CI build.)
 ```
 
+## FAQ
+
+- **Why isn't Check Yo Self on the Mac App Store?** App Sandbox blocks MacBook SPU hinge-angle HID access (`IOHIDManager`) and self-exec ephemeral worker processes.
+- **Why does macOS say it cannot verify the developer?** Pre-built GitHub binaries are free, open source, and ad-hoc signed with Hardened Runtime (no paid Apple Developer ID notarization). Every release includes `SHA256SUMS.txt` and `build-manifest.json` built on GitHub Actions `macos-15`, or you can build locally from source in 3 commands.
+- **Does it record or upload camera video?** No. Frames are processed on-device in memory via Apple Vision and discarded immediately. CI verifies zero linked network frameworks via `otool -L` on every build.
+- **Will it interrupt Zoom, FaceTime, or Google Meet calls?** Check Yo Self monitors camera usage, pauses automatically as *camera in use*, and restores Center Stage control to macOS.
+- **Does it work on Intel Macs or macOS 14?** No — `v0.4.0` requires Apple Silicon (`arm64`) and stable `macOS 15.0+`.
+
 ## Uninstall
 
 ```bash
@@ -132,6 +167,7 @@ bash -n scripts/*.sh
 ```text
 Install and verify check-yo-self on this Apple Silicon Mac (macOS 15+):
 - Fast direct download: run `curl -fsSL https://raw.githubusercontent.com/0-CYBERDYNE-SYSTEMS-0/check-yo-self/main/scripts/install-direct.sh | bash` (verifies SHA-256 + strict codesign, clears quarantine on the unsigned download, atomically installs `/Applications/check-yo-self.app`, and launches it).
+- Or via Homebrew Cask: run `brew install --cask --no-quarantine 0-cyberdyne-systems-0/tap/check-yo-self`.
 - Or from a local repo clone (persistent Camera permission across rebuilds):
   1. Run `bash -n scripts/*.sh && ./scripts/test.sh` and confirm all tests pass.
   2. Run `./scripts/setup-signing.sh` (use `--dry-run` first to test without touching Keychain; never pass passwords on argv or commit certs/keys).

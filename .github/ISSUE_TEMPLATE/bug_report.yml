@@ -1,0 +1,76 @@
+name: Bug report
+description: Report a bug, crash, call-yield issue, or Center Stage regression in Check Yo Self
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue!
+        **Security vulnerabilities:** Do **not** open a public issue — report privately via [Security Advisories](https://github.com/0-CYBERDYNE-SYSTEMS-0/check-yo-self/security/advisories).
+        **Privacy reminder:** Redact any personal usernames or file paths before pasting logs or `Copy Diagnostics` output.
+
+  - type: dropdown
+    id: macos_version
+    attributes:
+      label: macOS version
+      options:
+        - "macOS 15 Sequoia (15.0–15.3)"
+        - "macOS 15 Sequoia (15.4+)"
+        - "macOS 16+ / newer"
+        - "Other (specify below)"
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac model & Apple Silicon chip
+      placeholder: "e.g., MacBook Pro 14-inch M4 Pro, MacBook Air M2 (external webcam?)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - "Direct download (.dmg / .zip from GitHub Releases)"
+        - "One-line installer (install-direct.sh)"
+        - "Homebrew Cask (0-cyberdyne-systems-0/tap/check-yo-self)"
+        - "Built from source (./scripts/bundle.sh)"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Check Yo Self version
+      placeholder: "e.g., v0.4.0 (build 4)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear summary of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Check Yo Self and set Check Every to ...
+        2. Join a Zoom / FaceTime / Meet call (or lean forward / close lid)...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics (optional)
+      description: Use **Copy Diagnostics** in the menu bar or `⌘C` in Live Posture Meter (`Logs` drawer), then redact any personal info before pasting.
+      render: text
