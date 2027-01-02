@@ -1696,7 +1696,7 @@ $ lsof -nP -a -p "$(pgrep -x check-yo-self | head -n 1)" -i
           overallColor = "#FF3B4E";
           isAlerting = true;
         } else if (maxProg >= 0.65) {
-          statusText = "Holding check before alert...";
+          statusText = "Approaching alert threshold";
           overallColor = "#FACC15";
         }
 
