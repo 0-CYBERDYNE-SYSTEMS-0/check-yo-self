@@ -1453,10 +1453,10 @@ $ lsof -nP -a -p "$(pgrep -x check-yo-self | head -n 1)" -i
 
           <div class="install-pane" id="install-homebrew">
             <p>
-              Install v0.4.0 directly through the personal Homebrew Cask tap. Passing --no-quarantine skips the unsigned Gatekeeper prompt on first launch.
+              Install v0.4.0 from the personal Homebrew Cask tap, then clear first-launch macOS quarantine once for the unsigned download (or approve in System Settings, Privacy &amp; Security, Open Anyway).
             </p>
             <div class="cmd-box">
-              <code id="cmd-brew">brew install --cask --no-quarantine 0-cyberdyne-systems-0/tap/check-yo-self</code>
+              <code id="cmd-brew">brew install --cask 0-cyberdyne-systems-0/tap/check-yo-self &amp;&amp; xattr -cr /Applications/check-yo-self.app &amp;&amp; open /Applications/check-yo-self.app</code>
               <button type="button" class="copy-btn" data-copy="cmd-brew">Copy</button>
             </div>
           </div>
@@ -1762,9 +1762,12 @@ $ lsof -nP -a -p "$(pgrep -x check-yo-self | head -n 1)" -i
         const ny = ((evt.clientY - rect.top) / rect.height) * 2 - 1;
         yawInput.value = Math.round(Math.max(-45, Math.min(45, nx * 42)));
         duckInput.value = Math.max(0, Math.min(10, Math.round(Math.max(0, ny * 9.5) * 2) / 2));
-        if (ny > 0.25) {
-          leanInput.value = Math.round(Math.min(28, 6 + ny * 18));
-        }
+        leanInput.value = ny > 0.15
+          ? Math.round(Math.min(28, 4 + (ny - 0.15) * 28))
+          : 4;
+        tiltInput.value = ny > 0.15
+          ? Math.round(Math.min(18, 2 + (ny - 0.15) * 14))
+          : 2;
         presetButtons.forEach((b) => b.setAttribute("aria-pressed", "false"));
         updateSimulator();
       }

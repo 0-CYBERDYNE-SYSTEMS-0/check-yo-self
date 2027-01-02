@@ -61,13 +61,14 @@ You can also pass a local `.dmg` or `.zip` directly:
 
 ### Option 3 — Homebrew Cask
 
-Install `v0.4.0` from the personal Homebrew tap (Apple Silicon, `macOS 15+`):
+Install `v0.4.0` from the personal Homebrew tap (Apple Silicon, `macOS 15+`), then clear first-launch quarantine once for the unsigned download:
 
 ```bash
-brew install --cask --no-quarantine 0-cyberdyne-systems-0/tap/check-yo-self
+brew install --cask 0-cyberdyne-systems-0/tap/check-yo-self
+xattr -cr /Applications/check-yo-self.app && open /Applications/check-yo-self.app
 ```
 
-*(Omitting `--no-quarantine` works too — just run `xattr -cr /Applications/check-yo-self.app` or approve under **System Settings → Privacy & Security → Open Anyway** once.)*
+*(Alternatively, approve the app under **System Settings → Privacy & Security → Open Anyway** on first launch.)*
 
 ### Option 4 — Build from Source (Persistent Local Signing)
 
@@ -167,7 +168,7 @@ bash -n scripts/*.sh
 ```text
 Install and verify check-yo-self on this Apple Silicon Mac (macOS 15+):
 - Fast direct download: run `curl -fsSL https://raw.githubusercontent.com/0-CYBERDYNE-SYSTEMS-0/check-yo-self/main/scripts/install-direct.sh | bash` (verifies SHA-256 + strict codesign, clears quarantine on the unsigned download, atomically installs `/Applications/check-yo-self.app`, and launches it).
-- Or via Homebrew Cask: run `brew install --cask --no-quarantine 0-cyberdyne-systems-0/tap/check-yo-self`.
+- Or via Homebrew Cask: run `brew install --cask 0-cyberdyne-systems-0/tap/check-yo-self && xattr -cr /Applications/check-yo-self.app && open /Applications/check-yo-self.app`.
 - Or from a local repo clone (persistent Camera permission across rebuilds):
   1. Run `bash -n scripts/*.sh && ./scripts/test.sh` and confirm all tests pass.
   2. Run `./scripts/setup-signing.sh` (use `--dry-run` first to test without touching Keychain; never pass passwords on argv or commit certs/keys).
